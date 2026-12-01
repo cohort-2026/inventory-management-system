@@ -1,4 +1,3 @@
-
 import { Router } from 'express';
 
 import { dbPool } from '../db/pool';
@@ -11,6 +10,7 @@ const ALLOWED_FIELDS = new Set([
   'category_id',
   'name',
   'sku',
+  'barcode',
   'description',
   'unit_of_measure',
   'reorder_level',
@@ -20,10 +20,13 @@ const ALLOWED_FIELDS = new Set([
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const MAX_BARCODE_LENGTH = 100;
+
 type ProductInput = {
   category_id: string;
   name: string;
   sku: string;
+  barcode: string | null;
   description: string | null;
   unit_of_measure: string;
   reorder_level: number;
@@ -35,6 +38,7 @@ type ProductRow = {
   category_id: string;
   name: string;
   sku: string;
+  barcode: string | null;
   description: string | null;
   unit_of_measure: string;
   reorder_level: string;
@@ -56,6 +60,52 @@ function isObject(
     value !== null &&
     !Array.isArray(value)
   );
+}
+
+function isBarcodeUniqueViolation(
+  error: DatabaseError,
+): boolean {
+  return (
+    error.code === '23505' &&
+    error.constraint === 'products_barcode_unique_idx'
+  );
+}
+
+function validateBarcode(
+  value: unknown,
+):
+  | { valid: true; barcode: string | null }
+  | { valid: false; error: string } {
+  if (value === undefined || value === null) {
+    return {
+      valid: true,
+      barcode: null,
+    };
+  }
+
+  if (typeof value !== 'string') {
+    return {
+      valid: false,
+      error: 'barcode must be a string or null.',
+    };
+  }
+
+  const barcode = value.trim() || null;
+
+  if (
+    barcode !== null &&
+    barcode.length > MAX_BARCODE_LENGTH
+  ) {
+    return {
+      valid: false,
+      error: `barcode must not exceed ${MAX_BARCODE_LENGTH} characters.`,
+    };
+  }
+
+  return {
+    valid: true,
+    barcode,
+  };
 }
 
 function validateProduct(
@@ -108,6 +158,15 @@ function validateProduct(
     return {
       valid: false,
       error: 'sku is required and must be a non-empty string.',
+    };
+  }
+
+  const barcodeValidation = validateBarcode(body.barcode);
+
+  if (!barcodeValidation.valid) {
+    return {
+      valid: false,
+      error: barcodeValidation.error,
     };
   }
 
@@ -185,6 +244,7 @@ function validateProduct(
       category_id: body.category_id,
       name: body.name.trim(),
       sku: body.sku.trim(),
+      barcode: barcodeValidation.barcode,
       description,
       unit_of_measure: unitOfMeasure,
       reorder_level: reorderLevel,
@@ -232,17 +292,19 @@ router.post(
             category_id,
             name,
             sku,
+            barcode,
             description,
             unit_of_measure,
             reorder_level,
             status
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
           RETURNING
             product_id,
             category_id,
             name,
             sku,
+            barcode,
             description,
             unit_of_measure,
             reorder_level,
@@ -254,6 +316,7 @@ router.post(
           product.category_id,
           product.name,
           product.sku,
+          product.barcode,
           product.description,
           product.unit_of_measure,
           product.reorder_level,
@@ -269,7 +332,9 @@ router.post(
 
       if (dbError.code === '23505') {
         res.status(409).json({
-          error: 'A product with this SKU already exists.',
+          error: isBarcodeUniqueViolation(dbError)
+            ? 'A product with this barcode already exists.'
+            : 'A product with this SKU already exists.',
         });
         return;
       }
@@ -306,13 +371,17 @@ const EDITABLE_FIELDS = [
   'category_id',
   'name',
   'sku',
+  'barcode',
   'description',
   'unit_of_measure',
   'reorder_level',
 ] as const;
 
 type EditableField = (typeof EDITABLE_FIELDS)[number];
-type ProductPatch = Partial<Pick<ProductInput, EditableField>>;
+
+type ProductPatch = Partial<
+  Pick<ProductInput, EditableField>
+>;
 
 const CAN_EDIT_ARCHIVED = true;
 
@@ -390,6 +459,19 @@ function validateProductPatch(
     }
 
     data.sku = body.sku.trim();
+  }
+
+  if (body.barcode !== undefined) {
+    const barcodeValidation = validateBarcode(body.barcode);
+
+    if (!barcodeValidation.valid) {
+      return {
+        valid: false,
+        error: barcodeValidation.error,
+      };
+    }
+
+    data.barcode = barcodeValidation.barcode;
   }
 
   if (body.description !== undefined) {
@@ -532,6 +614,7 @@ router.patch(
             category_id,
             name,
             sku,
+            barcode,
             description,
             unit_of_measure,
             reorder_level,
@@ -572,7 +655,9 @@ router.patch(
 
       if (dbError.code === '23505') {
         res.status(409).json({
-          error: 'A product with this SKU already exists.',
+          error: isBarcodeUniqueViolation(dbError)
+            ? 'A product with this barcode already exists.'
+            : 'A product with this SKU already exists.',
         });
         return;
       }
@@ -685,6 +770,7 @@ router.patch(
             category_id,
             name,
             sku,
+            barcode,
             description,
             unit_of_measure,
             reorder_level,
@@ -745,6 +831,77 @@ router.patch(
   },
 );
 
+// GET /api/products/lookup?barcode=...
+// Register this route before GET /:id.
+router.get(
+  '/lookup',
+  requireSession,
+  customRequireRole('Manager', 'Inventory Staff', 'Viewer'),
+  async (req, res): Promise<void> => {
+    const barcode = req.query.barcode;
+
+    if (
+      typeof barcode !== 'string' ||
+      !barcode.trim()
+    ) {
+      res.status(400).json({
+        error: 'A barcode query parameter is required.',
+      });
+      return;
+    }
+
+    const normalizedBarcode = barcode.trim();
+
+    if (normalizedBarcode.length > MAX_BARCODE_LENGTH) {
+      res.status(400).json({
+        error: `barcode must not exceed ${MAX_BARCODE_LENGTH} characters.`,
+      });
+      return;
+    }
+
+    try {
+      const result = await dbPool.query<ProductRow>(
+        `
+          SELECT
+            product_id,
+            category_id,
+            name,
+            sku,
+            barcode,
+            description,
+            unit_of_measure,
+            reorder_level,
+            status,
+            created_at,
+            updated_at
+          FROM public.products
+          WHERE barcode = $1
+            AND status = 'active'
+          LIMIT 1
+        `,
+        [normalizedBarcode],
+      );
+
+      const product = result.rows[0];
+
+      if (!product) {
+        res.status(404).json({
+          error: 'No active product was found with this barcode.',
+        });
+        return;
+      }
+
+      res.status(200).json({ product });
+    } catch (error) {
+      console.error('Barcode product lookup failed:', error);
+
+      res.status(500).json({
+        error: 'Unable to look up product by barcode.',
+      });
+    }
+  },
+);
+
 // GET /api/products/:id
 router.get(
   '/:id',
@@ -778,6 +935,7 @@ router.get(
               'category_name', c.name,
               'name', p.name,
               'sku', p.sku,
+              'barcode', p.barcode,
               'description', p.description,
               'unit_of_measure', p.unit_of_measure,
               'reorder_level', p.reorder_level::text,
@@ -1078,6 +1236,11 @@ router.get(
           STRPOS(LOWER(p.name), LOWER(${searchParameter})) > 0
           OR
           STRPOS(LOWER(p.sku), LOWER(${searchParameter})) > 0
+          OR
+          STRPOS(
+            LOWER(COALESCE(p.barcode, '')),
+            LOWER(${searchParameter})
+          ) > 0
         )
       `);
     }
@@ -1109,6 +1272,7 @@ router.get(
               p.category_id,
               p.name,
               p.sku,
+              p.barcode,
               p.description,
               p.unit_of_measure,
               p.reorder_level,

@@ -1,5 +1,6 @@
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import ProductForm from './ProductForm';
 
@@ -9,13 +10,12 @@ import type {
   ProductFormValues,
 } from './ProductForm';
 
-import { createPortal } from 'react-dom';
-
 export type EditableProduct = {
   product_id: string;
   category_id: string;
   name: string;
   sku: string;
+  barcode: string | null;
   description: string | null;
   unit_of_measure: string;
   reorder_level: string | number;
@@ -42,6 +42,10 @@ const API_BASE =
 
 function getFieldError(message: string): ProductFormErrors {
   const text = message.toLowerCase();
+
+  if (text.includes('barcode')) {
+    return { barcode: message };
+  }
 
   if (text.includes('sku')) {
     return { sku: message };
@@ -107,6 +111,7 @@ export default function EditProductModal({
   const initialValues: ProductFormValues = {
     name: product.name,
     sku: product.sku,
+    barcode: product.barcode ?? '',
     category_id: product.category_id,
     unit_of_measure: product.unit_of_measure,
     reorder_level: String(product.reorder_level),
@@ -128,6 +133,7 @@ export default function EditProductModal({
     const payload = {
       name: values.name.trim(),
       sku: values.sku.trim(),
+      barcode: values.barcode.trim() || null,
       category_id: values.category_id,
       unit_of_measure: values.unit_of_measure.trim(),
       reorder_level: Number(values.reorder_level),
@@ -158,7 +164,14 @@ export default function EditProductModal({
             : `Unable to update product (HTTP ${response.status}).`;
 
         if (response.status === 409) {
-          setServerErrors({ sku: message });
+          const fieldErrors = getFieldError(message);
+
+          setServerErrors(
+            Object.keys(fieldErrors).length > 0
+              ? fieldErrors
+              : { sku: message },
+          );
+
           return;
         }
 

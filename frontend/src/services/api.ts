@@ -63,6 +63,7 @@ export interface ProductOption {
   product_id: string;
   name: string;
   sku: string;
+  unit_of_measure: string;
 }
 
 export interface ProductDetail {
@@ -71,6 +72,7 @@ export interface ProductDetail {
   category_name: string | null;
   name: string;
   sku: string;
+  barcode: string | null;
   description: string | null;
   unit_of_measure: string;
   reorder_level: string;
@@ -411,7 +413,8 @@ export async function getProducts(): Promise<ProductOption[]> {
         isObject(item) &&
         typeof item.product_id === "string" &&
         typeof item.name === "string" &&
-        typeof item.sku === "string",
+        typeof item.sku === "string" &&
+        typeof item.unit_of_measure === "string",
     )
   ) {
     throw new Error("The server returned an unexpected products response.");
@@ -452,6 +455,8 @@ export async function getProductDetails(
     typeof product.category_id !== "string" ||
     typeof product.name !== "string" ||
     typeof product.sku !== "string" ||
+    (product.barcode !== null &&
+      typeof product.barcode !== "string") ||
     typeof product.unit_of_measure !== "string" ||
     typeof product.reorder_level !== "string" ||
     typeof product.status !== "string" ||
