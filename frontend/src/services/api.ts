@@ -63,6 +63,7 @@ export interface ProductOption {
   product_id: string;
   name: string;
   sku: string;
+  unit_of_measure?: string;
 }
 
 export interface ProductDetail {
