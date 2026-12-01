@@ -345,6 +345,7 @@ export default function ProductDetails() {
         category_id: details.product.category_id,
         name: details.product.name,
         sku: details.product.sku,
+        barcode: details.product.barcode ?? null,
         description: details.product.description ?? null,
         unit_of_measure: details.product.unit_of_measure,
         reorder_level: details.product.reorder_level,
@@ -734,6 +735,12 @@ export default function ProductDetails() {
                   <div>
                     <dt>SKU</dt>
                     <dd className="pd-code">{product.sku}</dd>
+                  </div>
+                  <div>
+                    <dt>Barcode</dt>
+                    <dd className="pd-code">
+                      {product.barcode?.trim() || "Not assigned"}
+                    </dd>
                   </div>
                   <div>
                     <dt>Reorder level</dt>

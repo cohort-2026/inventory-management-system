@@ -16,6 +16,7 @@ import Card from './Card';
 export type ProductFormValues = {
   name: string;
   sku: string;
+  barcode: string;
   category_id: string;
   unit_of_measure: string;
   reorder_level: string;
@@ -51,6 +52,7 @@ type ProductFormProps = {
 export const EMPTY_PRODUCT_FORM: ProductFormValues = {
   name: '',
   sku: '',
+  barcode: '',
   category_id: '',
   unit_of_measure: 'each',
   reorder_level: '0',
@@ -60,6 +62,7 @@ export const EMPTY_PRODUCT_FORM: ProductFormValues = {
 const FIELD_ORDER: ProductFormField[] = [
   'name',
   'sku',
+  'barcode',
   'category_id',
   'unit_of_measure',
   'reorder_level',
@@ -78,6 +81,11 @@ function validate(
 
   if (!values.sku.trim()) {
     errors.sku = 'SKU is required.';
+  }
+
+  if (values.barcode.trim().length > 100) {
+    errors.barcode =
+      'Barcode cannot exceed 100 characters.';
   }
 
   if (!values.category_id) {
@@ -209,6 +217,7 @@ export default function ProductForm({
     const cleanedValues: ProductFormValues = {
       name: values.name.trim(),
       sku: values.sku.trim(),
+      barcode: values.barcode.trim(),
       category_id: values.category_id,
       unit_of_measure: values.unit_of_measure.trim(),
       reorder_level: values.reorder_level.trim(),
@@ -218,6 +227,7 @@ export default function ProductForm({
     savingRef.current = true;
     setSaving(true);
     onSavingChange?.(true);
+
     try {
       await onSave(cleanedValues);
     } finally {
@@ -317,6 +327,39 @@ export default function ProductForm({
           />
 
           {fieldError('sku')}
+        </div>
+
+        <div className="field">
+          <label
+            className="field-label"
+            htmlFor="product-barcode"
+          >
+            Barcode
+          </label>
+
+          <input
+            ref={(element) => {
+              if (element) {
+                fieldRefs.current.barcode = element;
+              }
+            }}
+            id="product-barcode"
+            className="field-input"
+            value={values.barcode}
+            onChange={(event) =>
+              updateField('barcode', event.target.value)
+            }
+            placeholder="Scan or enter barcode"
+            maxLength={100}
+            aria-invalid={!!errors.barcode}
+            aria-describedby={describedBy('barcode')}
+          />
+
+          {fieldError('barcode')}
+
+          <small className="field-hint">
+            Optional. Maximum 100 characters.
+          </small>
         </div>
 
         <div className="field-row">
@@ -481,18 +524,18 @@ export default function ProductForm({
         <div className="page-actions">
           {onCancel ? (
             <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onCancel}
-                disabled={saving}
+              type="button"
+              className="btn btn-secondary"
+              onClick={onCancel}
+              disabled={saving}
             >
-                Cancel
+              Cancel
             </button>
-            ) : (
+          ) : (
             <Link to={cancelTo} className="btn btn-secondary">
-                Cancel
+              Cancel
             </Link>
-            )}
+          )}
 
           <button
             type="submit"
@@ -510,15 +553,16 @@ export default function ProductForm({
 
       {!compact && (
         <Card title="Validation">
-            <ul className="validation-list">
+          <ul className="validation-list">
             <li>Product name required</li>
             <li>SKU required and unique</li>
+            <li>Barcode optional and unique</li>
             <li>Category required</li>
             <li>Reorder level must be valid</li>
             <li>Reorder level ≥ 0</li>
-            </ul>
+          </ul>
         </Card>
-        )}
+      )}
     </div>
   );
 }
