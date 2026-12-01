@@ -5,6 +5,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
 import PageHeader from '../components/PageHeader';
 import Card from '../components/Card';
+import QtyInput, { emptyQtyInputValue } from '../components/QtyInput';
+import type { QtyInputValue } from '../components/QtyInput';
 import { useAuth } from '../utils/AuthContext';
 import type { ProductOption, LocationOption } from '../services/api';
 import {
@@ -44,18 +46,11 @@ function readableError(error: unknown): string {
 }
 
 function validPositiveDecimal(text: string): boolean {
-  return (
-    /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) &&
-    /[1-9]/.test(text) &&
-    text.length <= 100
-  );
+  return /^[1-9]\d*$/.test(text) && text.length <= 100;
 }
 
 function validNonNegativeDecimal(text: string): boolean {
-  return (
-    /^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) &&
-    text.length <= 100
-  );
+  return /^(?:0|[1-9]\d*)$/.test(text) && text.length <= 100;
 }
 
 function normalizedDecimal(text: string): [string, string] {
@@ -175,7 +170,9 @@ export default function TransferStock() {
   const [productId, setProductId] = useState('');
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
-  const [quantity, setQuantity] = useState('');
+  const [dispatchQty, setDispatchQty] = useState<QtyInputValue>(emptyQtyInputValue());
+  const quantity = dispatchQty.baseQuantity ?? '';
+  const [receiptQty, setReceiptQty] = useState<Record<string, QtyInputValue>>({});
   const [note, setNote] = useState('');
 
   const [errors, setErrors] = useState<FormErrors>({});
@@ -187,9 +184,6 @@ export default function TransferStock() {
   const [selectedTransfer, setSelectedTransfer] =
     useState<TransferDetails | null>(null);
   const [writeOffReasons, setWriteOffReasons] = useState<WriteOffReason[]>([]);
-  const [receivedQuantities, setReceivedQuantities] = useState<
-    Record<string, string>
-  >({});
   const [shortageReasons, setShortageReasons] = useState<
     Record<string, string>
   >({});
@@ -268,7 +262,7 @@ export default function TransferStock() {
           });
 
           if (validPositiveDecimal(requestedQuantity)) {
-            setQuantity(requestedQuantity);
+            setDispatchQty({packId:null,packQuantity:requestedQuantity,looseQuantity:'0',baseQuantity:requestedQuantity,valid:true});
           }
         }
 
@@ -373,7 +367,7 @@ export default function TransferStock() {
     }
 
     if (!validPositiveDecimal(quantity)) {
-      next.quantity = 'Enter a positive decimal quantity.';
+      next.quantity = 'Enter a positive whole-number quantity.';
     } else if (tooMuch) {
       next.quantity = `Cannot dispatch ${quantity}; only ${fromBefore} in stock at this location.`;
     }
@@ -413,6 +407,9 @@ export default function TransferStock() {
         from_location_id: fromId,
         to_location_id: toId,
         quantity,
+        pack_id: dispatchQty.packId,
+        pack_quantity: dispatchQty.packQuantity,
+        loose_quantity: dispatchQty.looseQuantity,
         note: note.trim() || null,
       });
 
@@ -451,18 +448,20 @@ export default function TransferStock() {
       setSelectedTransfer(details);
       setWriteOffReasons(reasons);
 
-      const initialQuantities: Record<string, string> = {};
       const initialReasons: Record<string, string> = {};
       const initialNotes: Record<string, string> = {};
 
       for (const line of details.lines) {
-        initialQuantities[line.transfer_line_id] = line.quantity_sent;
         initialReasons[line.transfer_line_id] =
           line.shortage_reason_code_id ?? '';
         initialNotes[line.transfer_line_id] = line.shortage_note ?? '';
       }
 
-      setReceivedQuantities(initialQuantities);
+      setReceiptQty(Object.fromEntries(details.lines.map(line => [
+        line.transfer_line_id,
+        { packId: null, packQuantity: String(line.quantity_sent), looseQuantity: '0',
+          baseQuantity: String(line.quantity_sent), valid: validNonNegativeDecimal(String(line.quantity_sent)) },
+      ])));
       setShortageReasons(initialReasons);
       setShortageNotes(initialNotes);
     } catch (caught) {
@@ -478,14 +477,16 @@ export default function TransferStock() {
     const lines = selectedTransfer.lines;
     const bodyLines: Array<{
       product_id: string;
-      quantity_received: string;
+      pack_id: string | null;
+      pack_quantity: string;
+      loose_quantity: string;
       shortage_reason_code_id: string | null;
       shortage_note: string | null;
     }> = [];
 
     for (const line of lines) {
       const id = line.transfer_line_id;
-      const received = receivedQuantities[id] ?? '';
+      const received = receiptQty[id]?.baseQuantity ?? '';
 
       if (!validNonNegativeDecimal(received)) {
         setError(`Enter a valid received quantity for ${line.product_name}.`);
@@ -518,7 +519,9 @@ export default function TransferStock() {
 
       bodyLines.push({
         product_id: line.product_id,
-        quantity_received: received,
+        pack_id: receiptQty[id]?.packId ?? null,
+        pack_quantity: receiptQty[id]?.packQuantity ?? '0',
+        loose_quantity: receiptQty[id]?.looseQuantity ?? '0',
         shortage_reason_code_id: isShort ? reasonId : null,
         shortage_note: isShort ? shortageNote : null,
       });
@@ -533,7 +536,7 @@ export default function TransferStock() {
       });
 
       setSelectedTransfer(null);
-      setReceivedQuantities({});
+      setReceiptQty({});
       setShortageReasons({});
       setShortageNotes({});
       await load(false);
@@ -694,8 +697,7 @@ export default function TransferStock() {
                     <tbody>
                       {selectedTransfer.lines.map((line) => {
                         const id = line.transfer_line_id;
-                        const received =
-                          receivedQuantities[id] ?? line.quantity_sent;
+                        const received = receiptQty[id]?.baseQuantity ?? '';
                         const isShort =
                           validNonNegativeDecimal(received) &&
                           compareDecimal(received, line.quantity_sent) < 0;
@@ -710,19 +712,14 @@ export default function TransferStock() {
                             </td>
                             <td className="mono">{line.quantity_sent}</td>
                             <td>
-                              <input
-                                className="field-input"
-                                type="text"
-                                inputMode="decimal"
-                                value={received}
+                              <QtyInput
+                                productId={line.product_id}
+                                unitOfMeasure={line.unit_of_measure}
+                                value={receiptQty[id] ?? emptyQtyInputValue()}
+                                onChange={(value) => setReceiptQty(current => ({...current,[id]: value}))}
+                                allowZero
                                 disabled={receiving}
-                                onChange={(event) =>
-                                  setReceivedQuantities((current) => ({
-                                    ...current,
-                                    [id]: event.target.value,
-                                  }))
-                                }
-                                aria-label={`Quantity received for ${line.product_name}`}
+                                label={`Received quantity — ${line.product_name}`}
                               />
                             </td>
                             <td>
@@ -859,6 +856,7 @@ export default function TransferStock() {
                         value={productId}
                         onChange={(event) => {
                           setProductId(event.target.value);
+                          setDispatchQty(emptyQtyInputValue());
                           setErrors({});
                         }}
                         aria-invalid={Boolean(fieldError('product'))}
@@ -961,22 +959,15 @@ export default function TransferStock() {
                       >
                         Quantity *
                       </label>
-                      <input
-                        id="transfer-quantity"
-                        className="field-input"
-                        type="text"
-                        inputMode="decimal"
-                        value={quantity}
-                        onChange={(event) => {
-                          setQuantity(event.target.value);
-                          setErrors({});
-                        }}
-                        aria-invalid={Boolean(fieldError('quantity'))}
-                        required
+                      <QtyInput
+                        productId={productId}
+                        unitOfMeasure={selectedProduct?.unit_of_measure ?? 'units'}
+                        value={dispatchQty}
+                        onChange={(value) => { setDispatchQty(value); setErrors({}); }}
+                        disabled={saving}
+                        allowZero={false}
+                        label="Quantity to dispatch"
                       />
-                      <p className="field-hint">
-                        Enter a positive quantity. Decimals are supported.
-                      </p>
                       {fieldError('quantity') && (
                         <p className="field-error" role="alert">
                           {fieldError('quantity')}
@@ -1183,7 +1174,7 @@ export default function TransferStock() {
                         onClick={() => {
                           setStep('form');
                           setSuccess(null);
-                          setQuantity('');
+                          setDispatchQty(emptyQtyInputValue());
                           setNote('');
                           void load(false);
                         }}

@@ -40,6 +40,11 @@ export type ReceiptLine = {
   unit_cost: string | null;
   short_delivery_note: string | null;
   base_units: string;
+  selected_pack_id?: string | null;
+  pack_factor_snapshot?: string | null;
+  pack_quantity_snapshot?: string | null;
+  loose_quantity_snapshot?: string | null;
+  unit_of_measure?: string;
   movement_id: string | null;
   movement_no: string | null;
 };
@@ -49,6 +54,7 @@ export type Product = {
   name: string;
   sku: string;
   status?: string;
+  unit_of_measure?: string;
 };
 
 export type Location = {
@@ -60,9 +66,12 @@ export type Location = {
 
 export type EditableLine = {
   product_id: string;
-  expected_packs: string;
-  received_packs: string;
-  units_per_pack: string;
+  expected_base_quantity: string;
+  quantity: {
+    pack_id: string | null;
+    pack_quantity: string;
+    loose_quantity: string;
+  };
   unit_cost: string;
   short_delivery_note: string;
 };

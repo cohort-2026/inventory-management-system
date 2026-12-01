@@ -1,6 +1,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import AppLayout from '../components/AppLayout';
+import QtyInput, { emptyQtyInputValue } from '../components/QtyInput';
+import type { QtyInputValue } from '../components/QtyInput';
 import {
   fetchPendingTransfers,
   fetchTransferDetails,
@@ -20,7 +22,6 @@ type ReasonCode = {
 };
 
 type ReceiptLineInput = {
-  quantity_received: string;
   shortage_reason_code_id: string;
   shortage_note: string;
 };
@@ -98,6 +99,7 @@ export default function IncomingTransfers() {
     Record<string, ReceiptLineInput>
   >({});
   const [reasonCodes, setReasonCodes] = useState<ReasonCode[]>([]);
+  const [receiptQty, setReceiptQty] = useState<Record<string, QtyInputValue>>({});
   const [loading, setLoading] = useState(true);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -144,13 +146,17 @@ export default function IncomingTransfers() {
 
       for (const line of details.lines) {
         initialInputs[line.transfer_line_id] = {
-          quantity_received: String(line.quantity_sent),
           shortage_reason_code_id: '',
           shortage_note: '',
         };
       }
 
       setReceiptLines(initialInputs);
+      setReceiptQty(Object.fromEntries(details.lines.map(line => [
+        line.transfer_line_id,
+        { packId: null, packQuantity: String(line.quantity_sent), looseQuantity: '0',
+          baseQuantity: String(line.quantity_sent), valid: /^(?:0|[1-9]\d*)$/.test(String(line.quantity_sent)) },
+      ])));
     } catch (err) {
       setError(
         err instanceof Error
@@ -185,12 +191,12 @@ export default function IncomingTransfers() {
     for (const line of selectedTransfer.lines) {
       const input = receiptLines[line.transfer_line_id];
 
-      if (!input || !/^\d+(?:\.\d+)?$/.test(input.quantity_received)) {
+      if (!input || !/^(?:0|[1-9]\d*)$/.test(receiptQty[line.transfer_line_id]?.baseQuantity ?? '')) {
         setError(`Enter a valid received quantity for ${line.product_name}.`);
         return;
       }
 
-      if (compareDecimal(input.quantity_received, line.quantity_sent) > 0) {
+      if (compareDecimal(receiptQty[line.transfer_line_id]?.baseQuantity ?? '', line.quantity_sent) > 0) {
         setError(
           `Received quantity cannot exceed the sent quantity for ${line.product_name}.`,
         );
@@ -198,7 +204,7 @@ export default function IncomingTransfers() {
       }
 
       const hasShortage =
-        compareDecimal(input.quantity_received, line.quantity_sent) < 0;
+        compareDecimal(receiptQty[line.transfer_line_id]?.baseQuantity ?? '', line.quantity_sent) < 0;
 
       if (hasShortage && !input.shortage_reason_code_id) {
         setError(`Select a write-off reason for ${line.product_name}.`);
@@ -220,11 +226,13 @@ export default function IncomingTransfers() {
         lines: selectedTransfer.lines.map((line) => {
           const input = receiptLines[line.transfer_line_id];
           const hasShortage =
-            compareDecimal(input.quantity_received, line.quantity_sent) < 0;
+            compareDecimal(receiptQty[line.transfer_line_id]?.baseQuantity ?? '', line.quantity_sent) < 0;
 
           return {
             product_id: line.product_id,
-            quantity_received: normalizeDecimal(input.quantity_received),
+            pack_id: receiptQty[line.transfer_line_id]?.packId ?? null,
+            pack_quantity: receiptQty[line.transfer_line_id]?.packQuantity ?? '0',
+            loose_quantity: receiptQty[line.transfer_line_id]?.looseQuantity ?? '0',
             shortage_reason_code_id: hasShortage
               ? input.shortage_reason_code_id
               : null,
@@ -238,6 +246,7 @@ export default function IncomingTransfers() {
       );
       setSelectedTransfer(null);
       setReceiptLines({});
+      setReceiptQty({});
       await loadTransfers();
     } catch (err) {
       setError(
@@ -375,9 +384,9 @@ export default function IncomingTransfers() {
 
                 const hasShortage =
                   input &&
-                  /^\d+(?:\.\d+)?$/.test(input.quantity_received) &&
+                  /^(?:0|[1-9]\d*)$/.test(receiptQty[line.transfer_line_id]?.baseQuantity ?? '') &&
                   compareDecimal(
-                    input.quantity_received,
+                    receiptQty[line.transfer_line_id]?.baseQuantity ?? '',
                     line.quantity_sent,
                   ) < 0;
 
@@ -400,27 +409,16 @@ export default function IncomingTransfers() {
                       </p>
                     </div>
 
-                    <label
-                      className="incoming-field-label"
-                      htmlFor={`received-${line.transfer_line_id}`}
-                    >
-                      Actual quantity received
-                    </label>
-
-                    <input
-                      id={`received-${line.transfer_line_id}`}
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={input?.quantity_received ?? ''}
-                      onChange={(event) =>
-                        updateReceiptLine(
-                          line.transfer_line_id,
-                          'quantity_received',
-                          event.target.value,
-                        )
-                      }
-                      className="incoming-field"
+                    <QtyInput
+                      productId={line.product_id}
+                      unitOfMeasure={line.unit_of_measure}
+                      value={receiptQty[line.transfer_line_id] ?? emptyQtyInputValue()}
+                      onChange={(value) => setReceiptQty(current => ({
+                        ...current, [line.transfer_line_id]: value,
+                      }))}
+                      allowZero
+                      disabled={submitting}
+                      label={`Received quantity — ${line.product_name}`}
                     />
 
                     {hasShortage && (

@@ -31,6 +31,7 @@ export interface CountLine {
   product_id: string;
   product_name: string | null;
   sku: string;
+  unit_of_measure: string;
   counted_quantity: string | null;
   recount_required: boolean;
 }
@@ -107,9 +108,13 @@ export async function getCountDetail(id: string): Promise<{ count: StockCount; i
   return { count: parseCount(data.count), items: data.items as CountLine[] };
 }
 
+export type CountQuantityEntry =
+  | { product_id: string; counted_quantity: string }
+  | { product_id: string; pack_id: string; pack_quantity: string; loose_quantity: string };
+
 export async function saveCount(
   id: string,
-  items: Array<{ product_id: string; counted_quantity: string }>,
+  items: CountQuantityEntry[],
 ): Promise<void> {
   if (!items.length) throw new Error('Enter at least one quantity before saving.');
   await request(`${BASE}/${encodeURIComponent(id)}/items`, {
