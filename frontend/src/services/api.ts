@@ -138,7 +138,11 @@ export interface CreateStockMovementInput {
   product_id: string;
   location_id: string;
   movement_type: StockMovementType;
-  quantity: string;
+  /** Legacy base units; mutually exclusive with pack-mode fields. */
+  quantity?: string;
+  pack_id?: string | null;
+  pack_quantity?: string;
+  loose_quantity?: string;
   reason_code_id: string;
   direction?: "increase" | "decrease";
   reference_no?: string;

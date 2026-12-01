@@ -5,9 +5,10 @@ import { withTransaction, TransactionConcurrencyError } from '../db/withTransact
 import type { RoleAuthenticatedRequest } from '../middleware/customRequireRole';
 import { postMovement } from '../services/stockMovementService';
 import { StockRuleError } from '../services/stockRules';
+import { convertProductQuantity, nonnegativeInteger, ProductPackError } from '../services/productPackService';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const WHOLE = /^(?:0|[1-9]\d*)$/;
 const EDITABLE = new Set(['DRAFT', 'IN_PROGRESS']);
 const HISTORICAL = new Set(['open', 'completed']);
 
@@ -19,7 +20,7 @@ class CountError extends Error {
 }
 
 function respondError(res: Response, error: unknown): void {
-  if (error instanceof CountError || error instanceof StockRuleError) {
+  if (error instanceof CountError || error instanceof StockRuleError || error instanceof ProductPackError) {
     res.status(error.statusCode).json({ error: error.message });
     return;
   }
@@ -69,8 +70,8 @@ function rejectOtherFields(value: Record<string, unknown>, allowed: string[]): v
 
 function parseQuantity(value: unknown): string {
   // Treat quantities as strings, never JS floating-point numbers.
-  if (typeof value !== 'string' || value.length > 100 || !DECIMAL.test(value)) {
-    throw new CountError(400, 'Counted quantity must be a non-negative decimal string.');
+  if (typeof value !== 'string' || value.length > 60 || !WHOLE.test(value)) {
+    throw new CountError(400, 'Counted quantity must be a non-negative whole-number string.');
   }
   return value;
 }
@@ -196,7 +197,7 @@ export async function getCount(req: RoleAuthenticatedRequest, res: Response): Pr
       checkVisible(req.resolvedRole!, record.status);
       const items = await client.query(
         // No expected_quantity or variance in this response, for any role.
-        `SELECT i.product_id, p.name AS product_name, p.sku,
+        `SELECT i.product_id, p.name AS product_name, p.sku, p.unit_of_measure,
                 i.counted_quantity::text AS counted_quantity,
                 i.recount_required
          FROM public.inventory_count_items i
@@ -224,7 +225,7 @@ export async function saveCountItems(req: RoleAuthenticatedRequest, res: Respons
     const submitted = new Set<string>();
     const items = body.items.map((raw, index) => {
       const value = bodyObject(raw);
-      rejectOtherFields(value, ['product_id', 'counted_quantity']);
+      rejectOtherFields(value, ['product_id', 'counted_quantity', 'pack_id', 'pack_quantity', 'loose_quantity']);
       if (typeof value.product_id !== 'string' || !UUID.test(value.product_id)) {
         throw new CountError(400, `items[${index}].product_id must be a UUID.`);
       }
@@ -232,7 +233,33 @@ export async function saveCountItems(req: RoleAuthenticatedRequest, res: Respons
         throw new CountError(400, 'Duplicate product in count request.');
       }
       submitted.add(value.product_id);
-      return { productId: value.product_id, quantity: parseQuantity(value.counted_quantity) };
+
+      const hasBaseQuantity = Object.prototype.hasOwnProperty.call(value, 'counted_quantity');
+      const hasPackFields = ['pack_id', 'pack_quantity', 'loose_quantity'].some(key =>
+        Object.prototype.hasOwnProperty.call(value, key),
+      );
+      if (hasBaseQuantity === hasPackFields) {
+        throw new CountError(400, 'Provide either counted_quantity or a saved-pack selection, not both.');
+      }
+      if (hasBaseQuantity) {
+        return {
+          productId: value.product_id,
+          baseQuantity: parseQuantity(value.counted_quantity),
+          packId: null,
+          packQuantity: null,
+          looseQuantity: null,
+        };
+      }
+      if (typeof value.pack_id !== 'string' || !UUID.test(value.pack_id)) {
+        throw new CountError(400, 'pack_id must identify a saved product pack.');
+      }
+      return {
+        productId: value.product_id,
+        baseQuantity: null,
+        packId: value.pack_id,
+        packQuantity: nonnegativeInteger(value.pack_quantity, 'pack_quantity'),
+        looseQuantity: nonnegativeInteger(value.loose_quantity, 'loose_quantity'),
+      };
     });
 
     await withTransaction(async client => {
@@ -252,17 +279,36 @@ export async function saveCountItems(req: RoleAuthenticatedRequest, res: Respons
         [id],
       );
       const allowed = new Map(existing.rows.map(row => [row.product_id, row]));
+      // Resolve all quantities in the same transaction as the count-line updates.
+      // Pack factors come exclusively from public.product_packs, never the browser.
+      const resolved: Array<{ productId: string; quantity: string }> = [];
       for (const item of items) {
         const product = allowed.get(item.productId);
         if (!product) throw new CountError(400, 'A product does not belong to this count.');
         if (count.recount_round > 0 && !product.recount_required) {
           throw new CountError(409, 'Only lines requested for recount may be changed.');
         }
-        if (product.unit_of_measure.toLowerCase() === 'each' && !/^\d+(?:\.0+)?$/.test(item.quantity)) {
-          throw new CountError(400, 'Products measured as each require whole-number quantities.');
+        let quantity: string;
+        if (item.baseQuantity !== null) {
+          quantity = item.baseQuantity;
+        } else {
+          // A one-pack lookup verifies active status and product ownership even
+          // when the counter records zero packs and zero loose units.
+          const conversion = await convertProductQuantity(client, {
+            product_id: item.productId,
+            pack_id: item.packId,
+            quantity: '1',
+          });
+          const computed = BigInt(item.packQuantity!) * BigInt(conversion.units_per_pack)
+            + BigInt(item.looseQuantity!);
+          quantity = computed.toString();
+          if (quantity.length > 100) {
+            throw new CountError(400, 'Converted counted quantity exceeds supported precision.');
+          }
         }
+        resolved.push({ productId: item.productId, quantity });
       }
-      for (const item of items) {
+      for (const item of resolved) {
         await client.query(
           `UPDATE public.inventory_count_items
            SET counted_quantity = $3::numeric, counted_by = $4, counted_at = now(),

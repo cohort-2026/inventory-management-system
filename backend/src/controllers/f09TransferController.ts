@@ -8,9 +8,14 @@ import {
 import {
   StockRuleError,
   assertActiveStockProduct,
-  parsePositiveStockQuantity,
   removeStockAtLocation,
 } from '../services/stockRules';
+import {
+  convertProductQuantity,
+  nonnegativeInteger,
+  positiveInteger,
+  ProductPackError,
+} from '../services/productPackService';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -19,10 +24,11 @@ type ApiError = Error & {
   statusCode?: 400 | 403 | 404 | 409;
 };
 
-type DispatchLineInput = {
-  product_id: string;
-  quantity: string;
-};
+type TransferQuantity =
+  | { kind: 'base'; quantity: string }
+  | { kind: 'pack'; pack_id: string | null; pack_quantity: string; loose_quantity: string };
+
+type DispatchLineInput = { product_id: string; quantity: TransferQuantity };
 
 type DispatchInput = {
   from_location_id: string;
@@ -33,7 +39,7 @@ type DispatchInput = {
 
 type ReceiveLineInput = {
   product_id: string;
-  quantity_received: string;
+  quantity_received: TransferQuantity;
   shortage_reason_code_id: string | null;
   shortage_note: string | null;
 };
@@ -57,8 +63,8 @@ function apiError(
 }
 
 function sendKnownError(res: Response, error: unknown): boolean {
-  if (error instanceof StockRuleError) {
-    res.status(400).json({ error: error.message });
+  if (error instanceof StockRuleError || error instanceof ProductPackError) {
+    res.status(error.statusCode).json({ error: error.message });
     return true;
   }
 
@@ -93,6 +99,73 @@ function sendKnownError(res: Response, error: unknown): boolean {
   }
 
   return false;
+}
+
+/** A line uses either legacy whole base units or an F10 saved-pack selection. */
+function parseTransferQuantity(
+  line: Record<string, unknown>,
+  baseField: 'quantity' | 'quantity_received',
+  allowZero: boolean,
+): TransferQuantity {
+  const hasPackInput = ['pack_id', 'pack_quantity', 'loose_quantity'].some(
+    (field) => Object.prototype.hasOwnProperty.call(line, field),
+  );
+  if (!hasPackInput) {
+    const quantity = allowZero
+      ? nonnegativeInteger(line[baseField], baseField)
+      : positiveInteger(line[baseField], baseField);
+    return { kind: 'base', quantity };
+  }
+  if (Object.prototype.hasOwnProperty.call(line, baseField)) {
+    throw apiError(400, `Do not supply ${baseField} alongside pack fields.`);
+  }
+  if (line.pack_id !== null &&
+      (typeof line.pack_id !== 'string' || !UUID_REGEX.test(line.pack_id))) {
+    throw apiError(400, 'pack_id must be a valid UUID or null.');
+  }
+  if (line.pack_id === undefined) {
+    throw apiError(400, 'pack_id is required for pack quantity entries.');
+  }
+  const packQuantity = nonnegativeInteger(line.pack_quantity, 'pack_quantity');
+  const looseQuantity = nonnegativeInteger(line.loose_quantity, 'loose_quantity');
+  if (line.pack_id === null && looseQuantity !== '0') {
+    throw apiError(400, 'Use the base-unit quantity field when no pack is selected.');
+  }
+  if (!allowZero && packQuantity === '0' && looseQuantity === '0') {
+    throw apiError(400, 'The converted quantity must be positive.');
+  }
+  return { kind: 'pack', pack_id: line.pack_id as string | null, pack_quantity: packQuantity, loose_quantity: looseQuantity };
+}
+
+/** Resolve the selected factor inside the transfer's existing transaction. */
+async function resolveTransferQuantity(
+  client: PoolClient,
+  productId: string,
+  value: TransferQuantity,
+  allowZero: boolean,
+): Promise<string> {
+  if (value.kind === 'base') return value.quantity;
+  let packBase = '0';
+  if (value.pack_quantity !== '0') {
+    const converted = await convertProductQuantity(client, {
+      product_id: productId,
+      pack_id: value.pack_id,
+      quantity: value.pack_quantity,
+    });
+    packBase = converted.base_quantity;
+  } else if (value.pack_id !== null) {
+    // Validate the selected pack even when no full packs were received.
+    await convertProductQuantity(client, {
+      product_id: productId,
+      pack_id: value.pack_id,
+      quantity: '1',
+    });
+  }
+  const result = (BigInt(packBase) + BigInt(value.loose_quantity)).toString();
+  if (result.length > 100 || (!allowZero && result === '0')) {
+    throw apiError(400, 'Converted quantity is invalid or exceeds supported precision.');
+  }
+  return result;
 }
 
 function parseDispatchInput(body: unknown): DispatchInput {
@@ -177,7 +250,7 @@ function parseDispatchInput(body: unknown): DispatchInput {
 
     const line = value as Record<string, unknown>;
 
-    const allowedLineFields = new Set(['product_id', 'quantity']);
+    const allowedLineFields = new Set(['product_id', 'quantity', 'pack_id', 'pack_quantity', 'loose_quantity', 'units_per_pack', 'base_quantity']);
 
     const unknownLineFields = Object.keys(line).filter(
       (field) => !allowedLineFields.has(field),
@@ -203,16 +276,10 @@ function parseDispatchInput(body: unknown): DispatchInput {
 
     seenProducts.add(line.product_id);
 
-    let quantity: string;
-
-    try {
-      quantity = parsePositiveStockQuantity(line.quantity);
-    } catch {
-      throw apiError(
-        400,
-        'Each transfer line needs a valid positive quantity.',
-      );
+    if ('units_per_pack' in line || 'base_quantity' in line) {
+      throw apiError(400, 'Client-supplied conversion factors are not accepted.');
     }
+    const quantity = parseTransferQuantity(line, 'quantity', false);
 
     return {
       product_id: line.product_id,
@@ -276,6 +343,11 @@ function parseReceiveLines(body: unknown): ReceiveInput {
       'quantity_received',
       'shortage_reason_code_id',
       'shortage_note',
+      'pack_id',
+      'pack_quantity',
+      'loose_quantity',
+      'units_per_pack',
+      'base_quantity',
     ]);
 
     const unknownLineFields = Object.keys(line).filter(
@@ -302,20 +374,10 @@ function parseReceiveLines(body: unknown): ReceiveInput {
 
     seenProducts.add(line.product_id);
 
-    let quantityReceived: string;
-
-    try {
-      quantityReceived =
-        line.quantity_received === 0 ||
-        line.quantity_received === '0'
-          ? '0'
-          : parsePositiveStockQuantity(line.quantity_received);
-    } catch {
-      throw apiError(
-        400,
-        'Each received line needs a valid non-negative quantity.',
-      );
+    if ('units_per_pack' in line || 'base_quantity' in line) {
+      throw apiError(400, 'Client-supplied conversion factors are not accepted.');
     }
+    const quantityReceived = parseTransferQuantity(line, 'quantity_received', true);
 
     const reasonCodeId = line.shortage_reason_code_id;
     const shortageNote = line.shortage_note;
@@ -845,18 +907,21 @@ export async function dispatchF09Transfer(
           [input.from_location_id, transitLocationId],
         );
 
+        const baseQuantity = await resolveTransferQuantity(
+          client, line.product_id, line.quantity, false,
+        );
         const source = await removeStockAtLocation(
           client,
           line.product_id,
           input.from_location_id,
-          line.quantity,
+          baseQuantity,
         );
 
         const transit = await addStockAtLocation(
           client,
           line.product_id,
           transitLocationId,
-          line.quantity,
+          baseQuantity,
         );
 
         await client.query(
@@ -868,7 +933,7 @@ export async function dispatchF09Transfer(
             )
             VALUES ($1, $2, $3::numeric)
           `,
-          [transfer.transfer_id, line.product_id, line.quantity],
+          [transfer.transfer_id, line.product_id, baseQuantity],
         );
 
         await insertTransferMovements(client, {
@@ -876,7 +941,7 @@ export async function dispatchF09Transfer(
           userId: user.id,
           referenceId: transfer.transfer_id,
           referenceNo: transfer.transfer_no,
-          quantity: line.quantity,
+          quantity: baseQuantity,
           outLocationId: input.from_location_id,
           outBefore: source.quantity_before,
           outAfter: source.quantity_after,
@@ -1049,20 +1114,19 @@ export async function receiveF09Transfer(
           );
         }
 
-        const sent = Number(quantitySent);
-        const received = Number(line.quantity_received);
-
-        if (
-          !Number.isFinite(received) ||
-          received < 0 ||
-          received > sent
-        ) {
-          throw apiError(
-            400,
-            'Received quantity must be between zero and the quantity sent.',
-          );
+        // F10 only posts new whole-unit receipts; historical fractional
+        // transfers require separate reconciliation rather than rounding.
+        if (!/^(?:0|[1-9][0-9]*)$/.test(quantitySent)) {
+          throw apiError(409, 'This legacy transfer has a fractional dispatched quantity and cannot be received under F10 whole-unit rules.');
         }
-
+        const receivedQuantity = await resolveTransferQuantity(
+          client, line.product_id, line.quantity_received, true,
+        );
+        const sent = BigInt(quantitySent);
+        const received = BigInt(receivedQuantity);
+        if (received > sent) {
+          throw apiError(400, 'Received quantity cannot exceed dispatched quantity.');
+        }
         const shortage = sent - received;
         let shortageReason: {
           reason_code_id: string;
@@ -1070,7 +1134,7 @@ export async function receiveF09Transfer(
         } | null = null;
 
         if (
-          shortage > 0 &&
+          shortage > 0n &&
           (!line.shortage_reason_code_id || !line.shortage_note)
         ) {
           throw apiError(
@@ -1079,7 +1143,7 @@ export async function receiveF09Transfer(
           );
         }
 
-        if (shortage > 0) {
+        if (shortage > 0n) {
           const reasonResult = await client.query<{
             reason_code_id: string;
             label: string;
@@ -1110,19 +1174,19 @@ export async function receiveF09Transfer(
           [transitLocationId, transfer.to_location_id],
         );
 
-        if (received > 0) {
+        if (received > 0n) {
           const transit = await removeStockAtLocation(
             client,
             line.product_id,
             transitLocationId,
-            line.quantity_received,
+            receivedQuantity,
           );
 
           const destination = await addStockAtLocation(
             client,
             line.product_id,
             transfer.to_location_id,
-            line.quantity_received,
+            receivedQuantity,
           );
 
           await insertTransferMovements(client, {
@@ -1130,7 +1194,7 @@ export async function receiveF09Transfer(
             userId: user.id,
             referenceId: transfer.transfer_id,
             referenceNo: transfer.transfer_no,
-            quantity: line.quantity_received,
+            quantity: receivedQuantity,
             outLocationId: transitLocationId,
             outBefore: transit.quantity_before,
             outAfter: transit.quantity_after,
@@ -1142,12 +1206,12 @@ export async function receiveF09Transfer(
           });
         }
 
-        if (shortage > 0) {
+        if (shortage > 0n) {
           const transit = await removeStockAtLocation(
             client,
             line.product_id,
             transitLocationId,
-            String(shortage),
+            shortage.toString(),
           );
 
           if (!shortageReason) {
@@ -1180,7 +1244,7 @@ export async function receiveF09Transfer(
               line.product_id,
               transitLocationId,
               user.id,
-              shortage,
+              shortage.toString(),
               transit.quantity_before,
               transit.quantity_after,
               shortageReason.reason_code_id,
@@ -1205,7 +1269,7 @@ export async function receiveF09Transfer(
           [
             transfer.transfer_id,
             line.product_id,
-            line.quantity_received,
+            receivedQuantity,
             line.shortage_reason_code_id,
             line.shortage_note,
           ],

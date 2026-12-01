@@ -134,6 +134,9 @@ function parseAdjustment(body: unknown): AdjustmentInput {
   }
 
   const quantity = parsePositiveStockQuantity(data.quantity);
+  if (!/^[1-9][0-9]*$/.test(quantity)) {
+    throw new RequestError(400, 'Adjustment quantity must be a positive whole number.');
+  }
 
   if (
     typeof data.reason !== 'string' ||

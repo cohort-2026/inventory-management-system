@@ -208,6 +208,9 @@ export async function submitStockTransfer(input: {
   from_location_id: string;
   to_location_id: string;
   quantity: string;
+  pack_id: string | null;
+  pack_quantity: string;
+  loose_quantity: string;
   note: string | null;
 }): Promise<TransferResult> {
   const payload = await fetchJson('/inventory/transfers/dispatch', {
@@ -220,7 +223,9 @@ export async function submitStockTransfer(input: {
       lines: [
         {
           product_id: input.product_id,
-          quantity: input.quantity,
+          pack_id: input.pack_id,
+          pack_quantity: input.pack_quantity,
+          loose_quantity: input.loose_quantity,
         },
       ],
     }),
@@ -277,7 +282,9 @@ export async function receiveStockTransfer(
   input: {
     lines: Array<{
       product_id: string;
-      quantity_received: string;
+      pack_id: string | null;
+      pack_quantity: string;
+      loose_quantity: string;
       shortage_reason_code_id?: string | null;
       shortage_note?: string | null;
     }>;

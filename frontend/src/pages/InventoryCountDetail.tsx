@@ -10,15 +10,17 @@ import {
 } from 'lucide-react';
 import AppLayout from '../components/AppLayout';
 import PageHeader from '../components/PageHeader';
+import QtyInput from '../components/QtyInput';
+import type { QtyInputValue } from '../components/QtyInput';
 import { useAuth } from '../utils/AuthContext';
 import { getCountDetail, listCountLocations, saveCount, submitCount } from '../services/stockCountApi';
-import type { CountLine, StockCount, CountStatus } from '../services/stockCountApi';
+import type { CountLine, StockCount, CountStatus, CountQuantityEntry } from '../services/stockCountApi';
 
-const DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const WHOLE = /^(?:0|[1-9]\d*)$/;
 const EDITABLE = new Set<CountStatus>(['DRAFT', 'IN_PROGRESS']);
 
 function validQuantity(value: string): boolean {
-  return value.length <= 100 && DECIMAL.test(value);
+  return value.length <= 60 && WHOLE.test(value);
 }
 
 export default function InventoryCountDetail() {
@@ -29,6 +31,7 @@ export default function InventoryCountDetail() {
   const [locationName, setLocationName] = useState('');
   const [lines, setLines] = useState<CountLine[]>([]);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [packEntries, setPackEntries] = useState<Record<string, QtyInputValue>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const busyRef = useRef(false);
@@ -47,6 +50,7 @@ export default function InventoryCountDetail() {
       setCount(detail.count);
       setLines(detail.items);
       setDraft(Object.fromEntries(detail.items.map(line => [line.product_id, line.counted_quantity ?? ''])));
+      setPackEntries({});
       setLocationName(locations.find(location => location.location_id === detail.count.location_id)?.name ?? 'Warehouse');
       setError('');
     } catch (reason) {
@@ -62,8 +66,8 @@ export default function InventoryCountDetail() {
   const legacy = count?.status === 'open' || count?.status === 'completed';
   const errors = useMemo(() => Object.fromEntries(lines.filter(line => {
     const value = draft[line.product_id] ?? '';
-    return value !== '' && !validQuantity(value);
-  }).map(line => [line.product_id, 'Enter a non-negative decimal quantity.'])), [lines, draft]);
+    return (value !== '' && !validQuantity(value)) || (packEntries[line.product_id]?.valid === false);
+  }).map(line => [line.product_id, 'Enter a non-negative whole-number quantity.'])), [lines, draft, packEntries]);
   const invalid = Object.keys(errors).length > 0;
   const uncounted = lines.filter(line => (draft[line.product_id] ?? '') === '');
   const counted = lines.length - uncounted.length;
@@ -78,7 +82,18 @@ export default function InventoryCountDetail() {
     const items = lines.filter(line => {
       const value = draft[line.product_id] ?? '';
       return value !== '' && value !== (line.counted_quantity ?? '') && (count?.recount_round === 0 || line.recount_required);
-    }).map(line => ({ product_id: line.product_id, counted_quantity: draft[line.product_id] }));
+    }).map((line): CountQuantityEntry => {
+      const value = packEntries[line.product_id];
+      if (value?.packId) {
+        return {
+          product_id: line.product_id,
+          pack_id: value.packId,
+          pack_quantity: value.packQuantity,
+          loose_quantity: value.looseQuantity,
+        };
+      }
+      return { product_id: line.product_id, counted_quantity: draft[line.product_id] ?? '' };
+    });
     if (!items.length) {
       setNotice('No new quantities to save.');
       return true;
@@ -90,7 +105,9 @@ export default function InventoryCountDetail() {
       await saveCount(countId, items);
       setLines(previous => previous.map(line => ({
         ...line,
-        counted_quantity: items.find(item => item.product_id === line.product_id)?.counted_quantity ?? line.counted_quantity,
+        counted_quantity: items.some(item => item.product_id === line.product_id)
+          ? (draft[line.product_id] ?? line.counted_quantity)
+          : line.counted_quantity,
       })));
       setNotice('Draft saved. Live inventory has not changed.');
       return true;
@@ -216,18 +233,30 @@ export default function InventoryCountDetail() {
                             <td className="count-product-name">{line.product_name || 'Unnamed product'}</td>
                             <td className="mono">{line.sku}</td>
                             <td>
-                              <label htmlFor={inputId} className="count-input-label">Physical count for {line.product_name || line.sku}</label>
+                              {!rowEditable && <label htmlFor={inputId} className="count-input-label">Physical count for {line.product_name || line.sku}</label>}
                               {rowEditable ? (
-                                <input
-                                  id={inputId}
-                                  className="field-input count-quantity-input"
-                                  type="text"
-                                  inputMode="decimal"
+                                <QtyInput
+                                  productId={line.product_id}
+                                  unitOfMeasure={line.unit_of_measure}
+                                  label={`Physical count for ${line.product_name || line.sku}`}
+                                  allowZero
                                   disabled={saving}
-                                  value={value}
-                                  aria-invalid={Boolean(errors[line.product_id])}
-                                  onChange={event => {
-                                    setDraft(previous => ({ ...previous, [line.product_id]: event.target.value }));
+                                  value={packEntries[line.product_id] ?? {
+                                    packId: null,
+                                    packQuantity: value,
+                                    looseQuantity: '0',
+                                    baseQuantity: value || null,
+                                    valid: value === '' || validQuantity(value),
+                                  }}
+                                  onChange={next => {
+                                    // Changing quantity type is not itself a physical count.
+                                    // Require an explicit entry, including when counting zero.
+                                    const previousPackId = packEntries[line.product_id]?.packId ?? null;
+                                    const entry = previousPackId !== next.packId
+                                      ? { ...next, packQuantity: '', baseQuantity: null, valid: false }
+                                      : next;
+                                    setPackEntries(previous => ({ ...previous, [line.product_id]: entry }));
+                                    setDraft(previous => ({ ...previous, [line.product_id]: entry.baseQuantity ?? '' }));
                                     setNotice('');
                                   }}
                                 />

@@ -63,6 +63,58 @@ function qty(x: unknown, name: string, positive = false): string {
   return v;
 }
 
+// F10: whole-number quantities only on new GRN lines. Unit costs remain decimal.
+function whole(raw: unknown, name: string): string {
+  if (typeof raw !== 'string' || raw.length > 60 || !/^(?:0|[1-9][0-9]*)$/.test(raw)) {
+    throw new ApiError(400, `${name} must be a non-negative whole-number string.`);
+  }
+  return raw;
+}
+
+type ReceiptQuantity = {
+  pack_id: string | null;
+  pack_quantity: string;
+  loose_quantity: string;
+};
+
+async function resolveReceiptQuantity(
+  client: PoolClient,
+  productId: string,
+  quantity: ReceiptQuantity
+): Promise<{ base: string; factor: string }> {
+  const product = await client.query<{status: string}>(
+    'SELECT status FROM public.products WHERE product_id=$1 FOR SHARE',
+    [productId]
+  );
+  if (!product.rows[0] || product.rows[0].status !== 'active') {
+    throw new ApiError(400, 'All receipt products must be active.');
+  }
+  let factor = '1';
+  if (quantity.pack_id !== null) {
+    const result = await client.query<{
+      product_id: string; qty: string; active: boolean;
+    }>(
+      'SELECT product_id, qty::text AS qty, active FROM public.product_packs WHERE pack_id=$1 FOR SHARE',
+      [quantity.pack_id]
+    );
+    const pack = result.rows[0];
+    if (!pack) throw new ApiError(404, 'Selected product pack does not exist.');
+    if (pack.product_id !== productId) throw new ApiError(400, 'Pack does not belong to the selected product.');
+    if (!pack.active) throw new ApiError(409, 'Selected product pack is inactive.');
+    factor = whole(pack.qty, 'Stored pack factor');
+    if (factor.length > 18) throw new ApiError(400, 'Pack factor exceeds the GRN snapshot precision.');
+    if (factor === '0') throw new ApiError(409, 'Stored pack factor must be positive.');
+  }
+  const base = (
+    BigInt(quantity.pack_quantity) * BigInt(factor) + BigInt(quantity.loose_quantity)
+  ).toString();
+  // The existing GRN numeric(18,4) columns cannot hold more than 14 integer digits.
+  if (base.length > 14) {
+    throw new ApiError(400, 'Converted quantity exceeds the GRN database precision.');
+  }
+  return { base, factor };
+}
+
 function who(req: SessionAuthenticatedRequest): string {
   const v = req.authenticatedUser?.id;
   if (!v) throw new ApiError(401, 'Authentication required.');
@@ -178,132 +230,68 @@ export async function createReceipt(req: SessionAuthenticatedRequest, res: Respo
 export async function replaceReceiptLines(
   req: SessionAuthenticatedRequest,
   res: Response
-) {
+): Promise<void> {
   try {
     const rid = receiptId(req);
     const o = obj(req.body);
     fields(o, ['lines']);
-    if (
-      !Array.isArray(o.lines) ||
-      !o.lines.length ||
-      o.lines.length > 100
-    ) {
-      throw new ApiError(400, 'Provide 1 to 100 lines.');
+    if (!Array.isArray(o.lines) || o.lines.length < 1 || o.lines.length > 100) {
+      throw new ApiError(400, 'Provide 1 to 100 receipt lines.');
     }
-    const lines = o.lines.map((raw, i) => {
+    const lines = o.lines.map((raw, index) => {
       const l = obj(raw);
-      fields(l, [
-        'product_id',
-        'expected_packs',
-        'received_packs',
-        'units_per_pack',
-        'unit_cost',
-        'short_delivery_note'
-      ]);
+      // Reject all legacy client-defined conversion factors and calculated totals.
+      fields(l, ['product_id', 'expected_base_quantity', 'quantity', 'unit_cost', 'short_delivery_note']);
+      const q = obj(l.quantity);
+      fields(q, ['pack_id', 'pack_quantity', 'loose_quantity']);
+      const packId = q.pack_id === null ? null : id(q.pack_id, `lines[${index}].pack_id`);
+      const packQuantity = whole(q.pack_quantity, `lines[${index}].pack_quantity`);
+      const looseQuantity = whole(q.loose_quantity, `lines[${index}].loose_quantity`);
+      if (packId === null && looseQuantity !== '0') {
+        throw new ApiError(400, 'Use base quantity when no pack is selected; loose quantity must be zero.');
+      }
       return {
-        product_id: id(l.product_id, `lines[${i}].product_id`),
-        expected_packs: qty(l.expected_packs, 'expected_packs'),
-        received_packs: qty(l.received_packs, 'received_packs'),
-        units_per_pack: qty(l.units_per_pack, 'units_per_pack', true),
-        unit_cost:
-          l.unit_cost == null ? null : qty(l.unit_cost, 'unit_cost'),
-        short_delivery_note: str(
-          l.short_delivery_note,
-          'short_delivery_note',
-          2000,
-          false
-        )
+        product_id: id(l.product_id, `lines[${index}].product_id`),
+        expected_base_quantity: whole(l.expected_base_quantity, `lines[${index}].expected_base_quantity`),
+        quantity: { pack_id: packId, pack_quantity: packQuantity, loose_quantity: looseQuantity },
+        unit_cost: l.unit_cost == null ? null : qty(l.unit_cost, 'unit_cost'),
+        short_delivery_note: str(l.short_delivery_note, 'short_delivery_note', 2000, false)
       };
     });
     if (new Set(lines.map(l => l.product_id)).size !== lines.length) {
       throw new ApiError(400, 'Each product may occur only once per GRN.');
     }
-    const result = await withTransaction(async c => {
-      const r = await c.query(
-        'SELECT status FROM public.goods_receipts WHERE receipt_id=$1 FOR UPDATE',
-        [rid]
+    const result = await withTransaction(async client => {
+      const receipt = await client.query<{status: string}>(
+        'SELECT status FROM public.goods_receipts WHERE receipt_id=$1 FOR UPDATE', [rid]
       );
-      if (!r.rowCount || !r.rows[0]) {
-        throw new ApiError(404, 'GRN not found.');
+      if (!receipt.rows[0]) throw new ApiError(404, 'GRN not found.');
+      if (receipt.rows[0].status !== 'draft') throw new ApiError(409, 'Posted GRNs are read-only.');
+
+      // Validate *all* lines before deleting old ones. Transaction rollback protects drafts.
+      const prepared = [];
+      for (const line of lines) {
+        const converted = await resolveReceiptQuantity(client, line.product_id, line.quantity);
+        const expected = BigInt(line.expected_base_quantity);
+        if (BigInt(converted.base) < expected && !line.short_delivery_note) {
+          throw new ApiError(400, 'Short-delivery explanation is required.');
+        }
+        prepared.push({ ...line, base: converted.base, factor: converted.factor });
       }
-      if (r.rows[0].status !== 'draft') {
-        throw new ApiError(409, 'Posted GRNs are read-only.');
-      }
-      await c.query(
-        'DELETE FROM public.goods_receipt_lines WHERE receipt_id=$1',
-        [rid]
-      );
-      for (let i = 0; i < lines.length; i++) {
-        const l = lines[i];
-        // Explicitly protect against undefined array elements.
-        if (!l) {
-          throw new ApiError(400, 'Invalid receipt line.');
-        }
-        const p = await c.query(
-          `SELECT status, unit_of_measure
-           FROM public.products
-           WHERE product_id=$1
-           FOR SHARE`,
-          [l.product_id]
-        );
-        if (!p.rowCount || !p.rows[0]) {
-          throw new ApiError(400, 'All receipt products must be active.');
-        }
-        const product = p.rows[0];
-        if (product.status !== 'active') {
-          throw new ApiError(400, 'All receipt products must be active.');
-        }
-        const check = await c.query(
-          `SELECT
-            ($3::numeric < $1::numeric) AS short,
-            ($3::numeric * $2::numeric)::text AS base_units`,
-          [
-            l.expected_packs,
-            l.units_per_pack,
-            l.received_packs
-          ]
-        );
-        if (!check.rowCount || !check.rows[0]) {
-          throw new ApiError(500, 'Unable to validate receipt quantities.');
-        }
-        const validation = check.rows[0];
-        if (validation.short && !l.short_delivery_note) {
-          throw new ApiError(400, 'Short-delivery explanation required.');
-        }
-        if (
-          product.unit_of_measure.toLowerCase() === 'each' &&
-          !/^\d+(?:\.0+)?$/.test(validation.base_units)
-        ) {
-          throw new ApiError(
-            400,
-            'Each-unit products must have whole-number received base units.'
-          );
-        }
-        await c.query(
-          `INSERT INTO public.goods_receipt_lines(
-            receipt_id,
-            line_number,
-            product_id,
-            expected_packs,
-            received_packs,
-            units_per_pack,
-            unit_cost,
-            short_delivery_note
-          )
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [
-            rid,
-            i + 1,
-            l.product_id,
-            l.expected_packs,
-            l.received_packs,
-            l.units_per_pack,
-            l.unit_cost,
-            l.short_delivery_note
-          ]
+      await client.query('DELETE FROM public.goods_receipt_lines WHERE receipt_id=$1', [rid]);
+      for (const [i, line] of prepared.entries()) {
+        await client.query(
+          `INSERT INTO public.goods_receipt_lines (
+             receipt_id, line_number, product_id, expected_packs, received_packs,
+             units_per_pack, unit_cost, short_delivery_note, selected_pack_id,
+             pack_factor_snapshot, pack_quantity_snapshot, loose_quantity_snapshot
+           ) VALUES ($1,$2,$3,$4::numeric,$5::numeric,1,$6,$7,$8,$9::numeric,$10::numeric,$11::numeric)`,
+          [rid, i + 1, line.product_id, line.expected_base_quantity, line.base,
+           line.unit_cost, line.short_delivery_note, line.quantity.pack_id,
+           line.factor, line.quantity.pack_quantity, line.quantity.loose_quantity]
         );
       }
-      return detail(c, rid);
+      return detail(client, rid);
     });
     res.json(result);
   } catch (e) {
@@ -347,12 +335,15 @@ export async function postReceipt(
         is_short: boolean;
         has_stock: boolean;
         base_units: string;
+        is_whole: boolean;
       }>(
         `SELECT
            product_id,
            short_delivery_note,
            received_packs < expected_packs AS is_short,
            received_packs * units_per_pack > 0 AS has_stock,
+           (received_packs * units_per_pack) = trunc(received_packs * units_per_pack)
+             AND (expected_packs * units_per_pack) = trunc(expected_packs * units_per_pack) AS is_whole,
            (received_packs * units_per_pack)::text AS base_units
          FROM public.goods_receipt_lines
          WHERE receipt_id = $1
@@ -384,6 +375,9 @@ export async function postReceipt(
       const movements = [];
 
       for (const line of linesResult.rows) {
+        if (!line.is_whole) {
+          throw new ApiError(409, 'This legacy GRN contains fractional stock quantities. Update its draft with whole quantities before posting.');
+        }
         if (line.is_short && !line.short_delivery_note?.trim()) {
           throw new ApiError(400, 'Short-delivery explanation required.');
         }
