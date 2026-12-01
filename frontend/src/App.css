@@ -3925,3 +3925,24 @@
     width: 100%;
   }
 }
+
+/* F10 shared quantity input — scoped Enterprise Blue styles */
+.f10-qty-input { display: grid; gap: 12px; min-width: 0; }
+.f10-qty-input__heading { display: flex; align-items: center; gap: 9px; color: var(--color-text); }
+.f10-qty-input__heading svg { color: var(--color-primary); }
+.f10-qty-input__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+.f10-qty-input__fields .field { min-width: 0; }
+.f10-qty-input__preview { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border: 1px solid #CFE0F5; background: #F0F6FE; padding: 12px 14px; border-radius: var(--radius-md); font-family: var(--font-mono); font-size: .875rem; }
+.f10-qty-input__preview strong { color: var(--color-primary); }
+.f10-qty-input__error { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; color: var(--color-danger); font-size: var(--text-sm); }
+.f10-qty-input__error button { display: inline-flex; align-items: center; gap: 5px; }
+@media (max-width: 390px) { .f10-qty-input__fields { grid-template-columns: minmax(0, 1fr); } }
+
+/* F10-C3: scoped GRN pack-entry layout; appended to App.css */
+.f10-grn-lines { display: grid; gap: 16px; margin-top: 12px; }
+.f10-grn-line { padding: 18px; display: grid; gap: 16px; min-width: 0; }
+.f10-grn-line__header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.f10-grn-line__header h3 { margin: 0; font-size: 16px; color: #16273D; }
+.f10-grn-line__fields { display: grid; grid-template-columns: minmax(200px, 2fr) repeat(2, minmax(160px, 1fr)); gap: 14px; }
+.f10-grn-line .field, .f10-grn-line .f10-qty-input { min-width: 0; }
+@media (max-width: 780px) { .f10-grn-line__fields { grid-template-columns: 1fr; } .f10-grn-line { padding: 14px; } }

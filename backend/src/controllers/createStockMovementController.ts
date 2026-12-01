@@ -6,13 +6,21 @@ import {
   TransactionConcurrencyError,
 } from '../db/withTransaction';
 import { StockRuleError } from '../services/stockRules';
+import { convertProductQuantity, nonnegativeInteger, positiveInteger, ProductPackError } from '../services/productPackService';
 import {
   postMovement,
   type MovementType,
   type PostMovementInput,
 } from '../services/stockMovementService';
 
-type CreateMovementInput = Omit<PostMovementInput, 'user_id'>;
+type CreateMovementInput = Omit<PostMovementInput, 'user_id' | 'quantity'> & {
+  /** Legacy base-unit input remains supported, but must be a whole integer. */
+  quantity?: string;
+  /** Pack-aware input: authoritative conversion happens inside the posting transaction. */
+  pack_id?: string | null;
+  pack_quantity?: string;
+  loose_quantity?: string;
+};
 
 type PgError = Error & {
   code?: string;
@@ -44,6 +52,9 @@ const FIELDS = new Set([
   'location_id',
   'movement_type',
   'quantity',
+  'pack_id',
+  'pack_quantity',
+  'loose_quantity',
   'reason_code_id',
   'direction',
   'reference_no',
@@ -138,6 +149,38 @@ function parseCreateMovement(body: unknown): CreateMovementInput {
     );
   }
 
+  // Do not accept calculated quantities or user-controlled conversion factors.
+  // Base-unit and pack-mode requests are mutually exclusive.
+  const hasPackFields = ['pack_id', 'pack_quantity', 'loose_quantity']
+    .some(field => Object.prototype.hasOwnProperty.call(data, field));
+  if (hasPackFields && Object.prototype.hasOwnProperty.call(data, 'quantity')) {
+    throw new RequestError(400, 'Supply quantity OR pack_id/pack_quantity/loose_quantity, not both.');
+  }
+  let baseQuantity: string | undefined;
+  let packId: string | null | undefined;
+  let packQuantity: string | undefined;
+  let looseQuantity: string | undefined;
+  if (hasPackFields) {
+    if (data.pack_id !== null &&
+        (typeof data.pack_id !== 'string' || !UUID_REGEX.test(data.pack_id))) {
+      throw new RequestError(400, 'pack_id must be a UUID or null.');
+    }
+    if (data.pack_quantity === undefined || data.loose_quantity === undefined) {
+      throw new RequestError(400, 'pack_quantity and loose_quantity are required.');
+    }
+    packId = data.pack_id as string | null;
+    packQuantity = nonnegativeInteger(data.pack_quantity, 'pack_quantity');
+    looseQuantity = nonnegativeInteger(data.loose_quantity, 'loose_quantity');
+    if (packId === null && looseQuantity !== '0') {
+      throw new RequestError(400, 'Loose quantity must be zero when entering base units.');
+    }
+    if (packQuantity === '0' && looseQuantity === '0') {
+      throw new RequestError(400, 'Movement quantity must exceed zero.');
+    }
+  } else {
+    baseQuantity = positiveInteger(data.quantity, 'quantity');
+  }
+
   const movementType = data.movement_type as MovementType;
 
   if (
@@ -161,11 +204,24 @@ function parseCreateMovement(body: unknown): CreateMovementInput {
     );
   }
 
+  // Build a fully defined branch so optional fields are never emitted as undefined.
+  // This is required by exactOptionalPropertyTypes.
+  const quantityFields: Pick<
+    CreateMovementInput,
+    'quantity' | 'pack_id' | 'pack_quantity' | 'loose_quantity'
+  > = hasPackFields
+    ? {
+        pack_id: packId as string | null,
+        pack_quantity: packQuantity as string,
+        loose_quantity: looseQuantity as string,
+      }
+    : { quantity: baseQuantity as string };
+
   return {
     product_id: data.product_id,
     location_id: data.location_id,
     movement_type: movementType,
-    quantity: data.quantity,
+    ...quantityFields,
     reason_code_id: data.reason_code_id,
     ...(data.direction !== undefined
     ? { direction: data.direction as 'increase' | 'decrease' }
@@ -191,7 +247,7 @@ export async function createStockMovement(
   try {
     input = parseCreateMovement(req.body);
   } catch (error) {
-    if (error instanceof RequestError || error instanceof StockRuleError) {
+    if (error instanceof RequestError || error instanceof StockRuleError || error instanceof ProductPackError) {
       res.status(error.statusCode).json({ error: error.message });
       return;
     }
@@ -208,8 +264,36 @@ export async function createStockMovement(
 
   try {
     const movement = await withTransaction(async (client) => {
+      let quantity = input.quantity;
+      if (input.pack_quantity !== undefined) {
+        // The request cannot supply a factor or computed base units.
+        const packed = input.pack_quantity === '0'
+          ? '0'
+          : (await convertProductQuantity(client, {
+              product_id: input.product_id,
+              pack_id: input.pack_id ?? null,
+              quantity: input.pack_quantity,
+            })).base_quantity;
+        const loose = nonnegativeInteger(input.loose_quantity, 'loose_quantity');
+        quantity = (BigInt(packed) + BigInt(loose)).toString();
+        if (quantity.length > 100 || quantity === '0') {
+          throw new RequestError(400, 'Converted movement quantity is invalid.');
+        }
+        // Prevent a zero-pack request from bypassing pack/product validation.
+        if (input.pack_quantity === '0') {
+          await convertProductQuantity(client, {
+            product_id: input.product_id,
+            pack_id: input.pack_id ?? null,
+            quantity: '1',
+          });
+        }
+      }
+      if (!quantity) throw new RequestError(400, 'A quantity is required.');
+      const { pack_id: _packId, pack_quantity: _packQty, loose_quantity: _looseQty,
+        ...movementInput } = input;
       return postMovement(client, {
-        ...input,
+        ...movementInput,
+        quantity,
         user_id: userId,
       });
     });
@@ -221,7 +305,7 @@ export async function createStockMovement(
       return;
     }
 
-    if (error instanceof StockRuleError) {
+    if (error instanceof StockRuleError || error instanceof ProductPackError) {
       res.status(error.statusCode).json({ error: error.message });
       return;
     }

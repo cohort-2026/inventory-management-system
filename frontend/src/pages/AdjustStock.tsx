@@ -5,11 +5,13 @@ import { Link } from "react-router-dom";
 import AppLayout from "../components/AppLayout";
 import PageHeader from "../components/PageHeader";
 import Card from "../components/Card";
+import QtyInput, { emptyQtyInputValue, type QtyInputValue } from "../components/QtyInput";
 import SelectField from "../components/SelectField";
 import Field from "../components/Field";
 import {
   createStockMovement,
   getInventory,
+  getProductDetails,
   getLocations,
   getProducts,
   getReasonCodes,
@@ -53,7 +55,10 @@ export default function AdjustStock() {
   const [productId, setProductId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [reasonCodeId, setReasonCodeId] = useState("");
-  const [quantity, setQuantity] = useState("1");
+  const [qtyInput, setQtyInput] = useState<QtyInputValue>({
+    ...emptyQtyInputValue(), packQuantity: '1', baseQuantity: '1',
+  });
+  const [unitOfMeasure, setUnitOfMeasure] = useState('base units');
   const [direction, setDirection] =
     useState<"increase" | "decrease">("increase");
 
@@ -105,6 +110,15 @@ export default function AdjustStock() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!productId) return;
+    let active = true;
+    getProductDetails(productId)
+      .then(detail => { if (active) setUnitOfMeasure(detail.product.unit_of_measure); })
+      .catch(() => { if (active) setUnitOfMeasure('base units'); });
+    return () => { active = false; };
+  }, [productId]);
+
   // Load reason codes for the selected movement type.
   useEffect(() => {
     let active = true;
@@ -145,7 +159,11 @@ export default function AdjustStock() {
     (reason) => reason.reason_code_id === reasonCodeId,
   );
 
-  const quantityAmount = Number(quantity);
+  const quantityAmount = qtyInput.valid && qtyInput.baseQuantity !== null
+    ? Number(qtyInput.baseQuantity) : NaN;
+
+  const previewIsSafe = Number.isSafeInteger(quantityAmount) &&
+    Number.isSafeInteger(currentQuantity);
 
   const signedChange =
     movementType === "RECEIPT" ||
@@ -157,7 +175,7 @@ export default function AdjustStock() {
           : -quantityAmount
         : -quantityAmount;
 
-  const newQuantity = currentQuantity + signedChange;
+  const newQuantity = previewIsSafe ? currentQuantity + signedChange : NaN;
 
   const hasSelection = Boolean(productId && locationId);
 
@@ -178,8 +196,9 @@ export default function AdjustStock() {
     if (
       !Number.isFinite(quantityAmount) ||
       quantityAmount <= 0 ||
-      !/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(quantity) ||
-      !/[1-9]/.test(quantity)
+      !qtyInput.valid ||
+      qtyInput.baseQuantity === null ||
+      !/^[1-9][0-9]*$/.test(qtyInput.baseQuantity)
     ) {
       setError("Enter a valid positive quantity.");
       return;
@@ -189,7 +208,7 @@ export default function AdjustStock() {
       (movementType === "SALE" ||
         movementType === "WRITE_OFF" ||
         (movementType === "ADJUSTMENT" && direction === "decrease")) &&
-      newQuantity < 0
+      Number.isFinite(newQuantity) && newQuantity < 0
     ) {
       setError("This movement cannot reduce stock below zero.");
       return;
@@ -227,7 +246,9 @@ export default function AdjustStock() {
         product_id: productId,
         location_id: locationId,
         movement_type: movementType,
-        quantity,
+        pack_id: qtyInput.packId,
+        pack_quantity: qtyInput.packQuantity,
+        loose_quantity: qtyInput.looseQuantity,
         reason_code_id: reasonCodeId,
         ...(movementType === "ADJUSTMENT" ? { direction } : {}),
         ...(referenceNo.trim()
@@ -240,7 +261,7 @@ export default function AdjustStock() {
 
       setSuccess("Stock movement recorded successfully.");
 
-      setQuantity("1");
+      setQtyInput({ ...emptyQtyInputValue(), packQuantity: '1', baseQuantity: '1' });
       setReferenceNo("");
       setNotes("");
 
@@ -283,7 +304,10 @@ export default function AdjustStock() {
               label: `${product.name} (${product.sku})`,
             }))}
             value={productId}
-            onChange={(event) => setProductId(event.target.value)}
+            onChange={(event) => {
+              setProductId(event.target.value);
+              setQtyInput({ ...emptyQtyInputValue(), packQuantity: '1', baseQuantity: '1' });
+            }}
             required
             disabled={loading || products.length === 0 || saving}
           />
@@ -321,14 +345,14 @@ export default function AdjustStock() {
             />
           )}
 
-          <Field
-            label="Quantity *"
-            type="number"
-            step="any"
-            min="0.01"
-            value={quantity}
-            onChange={(event) => setQuantity(event.target.value)}
-            required
+          <QtyInput
+            key={productId}
+            productId={productId}
+            unitOfMeasure={unitOfMeasure}
+            value={qtyInput}
+            onChange={setQtyInput}
+            label="Movement quantity *"
+            allowZero={false}
             disabled={loading || !hasSelection || saving}
           />
 
@@ -338,7 +362,7 @@ export default function AdjustStock() {
               className="calc-result"
               style={{
                 color:
-                  newQuantity < 0
+                  Number.isFinite(newQuantity) && newQuantity < 0
                     ? "var(--color-danger)"
                     : "var(--color-success)",
               }}

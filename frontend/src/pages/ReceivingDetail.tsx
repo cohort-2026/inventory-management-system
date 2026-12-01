@@ -1,15 +1,12 @@
-
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import AppLayout from '../components/AppLayout';
 import PageHeader from '../components/PageHeader';
 import { useAuth } from '../utils/AuthContext';
-import {
-  formatReceiptBaseUnits,
-  formatReceiptDecimal,
-  isShortReceipt,
-  isZeroReceipt
-} from '../utils/receiptDecimal';
+import QtyInput, {
+  emptyQtyInputValue,
+  type QtyInputValue
+} from '../components/QtyInput';
 import {
   getReceipt,
   listProducts,
@@ -21,156 +18,165 @@ import {
   type EditableLine
 } from '../services/receivingApi';
 
+const WHOLE = /^(?:0|[1-9][0-9]*)$/;
+const COST = /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,4})?$/;
 
-const blank = (): EditableLine => ({
-  product_id: '',
-  expected_packs: '0',
-  received_packs: '0',
-  units_per_pack: '1',
-  unit_cost: '',
-  short_delivery_note: ''
-});
+type DraftLine = Omit<EditableLine, 'quantity'> & { quantity: QtyInputValue };
+
+function newLine(): DraftLine {
+  return {
+    product_id: '',
+    expected_base_quantity: '0',
+    quantity: emptyQtyInputValue(),
+    unit_cost: '',
+    short_delivery_note: ''
+  };
+}
+
+function asDraft(line: ReceiptLine): DraftLine {
+  const hasSnapshot = line.pack_factor_snapshot != null;
+  const savedBase = line.base_units;
+  // Older receipts remain readable. Their stored conversion is not rewritten
+  // until someone explicitly saves a draft using the new integer-only UI.
+  const quantity: QtyInputValue = hasSnapshot
+    ? {
+        packId: line.selected_pack_id ?? null,
+        packQuantity: line.pack_quantity_snapshot ?? '0',
+        looseQuantity: line.loose_quantity_snapshot ?? '0',
+        baseQuantity: savedBase,
+        valid: WHOLE.test(savedBase)
+      }
+    : {
+        packId: null,
+        packQuantity: savedBase,
+        looseQuantity: '0',
+        baseQuantity: savedBase,
+        valid: WHOLE.test(savedBase)
+      };
+  const expected = line.units_per_pack === '1' || line.units_per_pack === '1.0000'
+    ? String(line.expected_packs)
+    : multiplyLegacyDecimal(line.expected_packs, line.units_per_pack);
+  return {
+    product_id: line.product_id,
+    expected_base_quantity: expected,
+    quantity,
+    unit_cost: line.unit_cost ?? '',
+    short_delivery_note: line.short_delivery_note ?? ''
+  };
+}
+
+// Exact legacy decimal multiplication for display; no stock balances are rounded.
+function multiplyLegacyDecimal(a: string, b: string): string {
+  function parts(value: string): [bigint, number] {
+    const [integer, decimal = ''] = value.split('.');
+    return [BigInt((integer || '0') + decimal), decimal.length];
+  }
+  const [aInt, aScale] = parts(a);
+  const [bInt, bScale] = parts(b);
+  const scale = aScale + bScale;
+  const abs = (aInt * bInt).toString().padStart(scale + 1, '0');
+  if (scale === 0) return abs;
+  const formatted = `${abs.slice(0, -scale)}.${abs.slice(-scale)}`;
+  return formatted.replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
+}
+
+function countIsShort(received: string | null, expected: string): boolean {
+  return received !== null && WHOLE.test(received) && WHOLE.test(expected)
+    && BigInt(received) < BigInt(expected);
+}
 
 export default function ReceivingDetail() {
   const { id } = useParams();
   const { user } = useAuth();
-
-  const canWrite =
-    user?.roleName === 'Manager' ||
-    user?.roleName === 'Inventory Staff';
-
+  const canWrite = user?.roleName === 'Manager' || user?.roleName === 'Inventory Staff';
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [stored, setStored] = useState<ReceiptLine[]>([]);
-  const [lines, setLines] = useState<EditableLine[]>([]);
+  const [lines, setLines] = useState<DraftLine[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
-
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
 
   const reload = useCallback(async () => {
     if (!id) return;
-
     setLoading(true);
-
     try {
-      const [result, p] = await Promise.all([
-        getReceipt(id),
-        listProducts()
-      ]);
-
+      const [result, productsResult] = await Promise.all([getReceipt(id), listProducts()]);
       setReceipt(result.receipt);
       setStored(result.lines);
-
-      setLines(
-        result.lines.map(l => ({
-          product_id: l.product_id,
-          expected_packs: String(l.expected_packs),
-          received_packs: String(l.received_packs),
-          units_per_pack: String(l.units_per_pack),
-          unit_cost: l.unit_cost ?? '',
-          short_delivery_note: l.short_delivery_note ?? ''
-        }))
-      );
-
-      setProducts(p);
+      setLines(result.lines.map(asDraft));
+      setProducts(productsResult);
       setError('');
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : 'Unable to load GRN.'
-      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load GRN.');
     } finally {
       setLoading(false);
     }
   }, [id]);
 
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  useEffect(() => { void reload(); }, [reload]);
 
-  const draft = receipt?.status === 'draft';
-  const editable = canWrite && draft;
+  const editable = canWrite && receipt?.status === 'draft';
+  const dirty = useMemo(
+    () => JSON.stringify(lines) !== JSON.stringify(stored.map(asDraft)),
+    [lines, stored]
+  );
+  const invalid = lines.some(line => {
+    const received = line.quantity.baseQuantity;
+    return !line.product_id || !WHOLE.test(line.expected_base_quantity)
+      || line.expected_base_quantity.length > 14
+      || !line.quantity.valid || received === null
+      || !WHOLE.test(received) || received.length > 14
+      || (line.unit_cost !== '' && !COST.test(line.unit_cost))
+      || (countIsShort(received, line.expected_base_quantity) && !line.short_delivery_note.trim());
+  });
 
-  const dirty =
-    JSON.stringify(lines) !==
-    JSON.stringify(
-      stored.map(l => ({
-        product_id: l.product_id,
-        expected_packs: String(l.expected_packs),
-        received_packs: String(l.received_packs),
-        units_per_pack: String(l.units_per_pack),
-        unit_cost: l.unit_cost ?? '',
-        short_delivery_note: l.short_delivery_note ?? ''
-      }))
-    );
-
-  function edit(
-    index: number,
-    key: keyof EditableLine,
-    value: string
-  ) {
-    setLines(old =>
-      old.map((l, i) =>
-        i === index ? { ...l, [key]: value } : l
-      )
-    );
-
+  function edit(index: number, patch: Partial<DraftLine>) {
+    setLines(current => current.map((line, i) => i === index ? { ...line, ...patch } : line));
     setNotice('');
+    setActionError('');
   }
 
   async function save() {
-    if (!editable || !id || busy) return;
-
+    if (!editable || !id || busy || invalid || lines.length === 0) return;
     setBusy(true);
     setActionError('');
     setNotice('');
-
     try {
-      await saveLines(
-        id,
-        lines.map(l => ({ ...l, unit_cost: l.unit_cost }))
-      );
-
+      await saveLines(id, lines.map(line => ({
+        product_id: line.product_id,
+        expected_base_quantity: line.expected_base_quantity,
+        quantity: {
+          pack_id: line.quantity.packId,
+          pack_quantity: line.quantity.packQuantity,
+          loose_quantity: line.quantity.looseQuantity
+        },
+        unit_cost: line.unit_cost,
+        short_delivery_note: line.short_delivery_note
+      })));
       await reload();
-      setNotice('Draft lines saved.');
-    } catch (e) {
-      setActionError(
-        e instanceof Error ? e.message : 'Unable to save lines.'
-      );
+      setNotice('Draft lines saved. Inventory remains unchanged until posting.');
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Unable to save lines.');
     } finally {
       setBusy(false);
     }
   }
 
   async function post() {
-    if (!editable || !id || busy || dirty) return;
-
-    if (
-      !window.confirm(
-        'Post this GRN? Stock will increase immediately and the document will become read-only.'
-      )
-    ) {
-      return;
-    }
-
+    if (!editable || !id || busy || dirty || stored.length === 0) return;
+    if (!window.confirm('Post this GRN? Stock will increase and the document will become read-only.')) return;
     setBusy(true);
     setActionError('');
-
+    setNotice('');
     try {
       const result = await postReceipt(id);
-
       await reload();
-
-      setNotice(
-        `${result.receipt_no} posted with ${result.movements.length} receipt movements.`
-      );
-    } catch (e) {
-      setActionError(
-        e instanceof Error ? e.message : 'Posting failed.'
-      );
+      setNotice(`${result.receipt_no} posted with ${result.movements.length} receipt movements.`);
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Posting failed.');
     } finally {
       setBusy(false);
     }
@@ -180,339 +186,124 @@ export default function ReceivingDetail() {
     <AppLayout>
       <PageHeader
         title={receipt?.receipt_no ?? 'Goods-received note'}
-        subtitle="Supplier delivery, line quantities and permanent movement references."
+        subtitle="Supplier delivery, whole-number quantities and stock movement references."
       />
-
-      <div className="receiving-back-link">
-        <Link to="/receiving">← Back to receiving</Link>
-      </div>
-
+      <p className="receiving-back-link"><Link to="/receiving">← Back to receiving</Link></p>
       {loading ? (
         <p role="status">Loading GRN…</p>
       ) : error ? (
         <div role="alert" className="receiving-message">
           <p>{error}</p>
-
-          <button
-            className="btn btn-secondary"
-            onClick={() => void reload()}
-          >
-            Retry
-          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => void reload()}>Retry</button>
         </div>
-      ) : (
-        receipt && (
-          <>
-            <section className="card receiving-detail-summary">
-              <div className="card-header">
-                <h2>Receipt information</h2>
-                <span className={`receiving-status receiving-status-${receipt.status.toLowerCase()}`}>
-                  {receipt.status.toUpperCase()}
-                </span>
+      ) : receipt ? (
+        <>
+          <section className="card receiving-detail-summary">
+            <div className="card-header">
+              <h2>Receipt information</h2>
+              <span className={`receiving-status receiving-status-${receipt.status.toLowerCase()}`}>
+                {receipt.status.toUpperCase()}
+              </span>
+            </div>
+            <div className="card-body receiving-summary-grid">
+              <div><span className="receiving-summary-label">Supplier</span><strong>{receipt.supplier_name}</strong></div>
+              <div><span className="receiving-summary-label">Delivery note</span><strong>{receipt.delivery_note}</strong></div>
+              <div><span className="receiving-summary-label">Destination</span><strong>{receipt.location_name}</strong></div>
+              <div><span className="receiving-summary-label">Created</span><strong>{new Date(receipt.created_at).toLocaleString()}</strong></div>
+              {receipt.posted_at && <div><span className="receiving-summary-label">Posted</span><strong>{new Date(receipt.posted_at).toLocaleString()}</strong></div>}
+            </div>
+          </section>
+          <section className="receiving-lines-section">
+            <div className="receiving-lines-heading">
+              <div>
+                <h2>Received products</h2>
+                <p>Enter expected base units, then received packs and optional loose base units. All new quantities must be whole numbers. Short deliveries require explanations.</p>
               </div>
-
-              <div className="card-body receiving-summary-grid">
-                <div>
-                  <span className="receiving-summary-label">Supplier</span>
-                  <strong>{receipt.supplier_name}</strong>
-                </div>
-
-                <div>
-                  <span className="receiving-summary-label">Delivery note</span>
-                  <strong>{receipt.delivery_note}</strong>
-                </div>
-
-                <div>
-                  <span className="receiving-summary-label">Destination</span>
-                  <strong>{receipt.location_name}</strong>
-                </div>
-
-                <div>
-                  <span className="receiving-summary-label">Created</span>
-                  <strong>{new Date(receipt.created_at).toLocaleString()}</strong>
-                </div>
-
-                {receipt.posted_at && (
-                  <div>
-                    <span className="receiving-summary-label">Posted</span>
-                    <strong>{new Date(receipt.posted_at).toLocaleString()}</strong>
-                  </div>
-                )}
+            </div>
+            {receipt.status === 'draft' ? (
+              <div className="f10-grn-lines">
+                {lines.length === 0 && <p className="table-empty">No products in this GRN yet.</p>}
+                {lines.map((line, index) => {
+                  const product = products.find(item => item.product_id === line.product_id);
+                  const received = line.quantity.baseQuantity;
+                  const shortDelivery = countIsShort(received, line.expected_base_quantity);
+                  return (
+                    <section className="card f10-grn-line" key={index} aria-label={`Receipt line ${index + 1}`}>
+                      <div className="f10-grn-line__header">
+                        <h3>Line {index + 1}</h3>
+                        {editable && <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setLines(current => current.filter((_, i) => i !== index))}>Remove</button>}
+                      </div>
+                      <div className="f10-grn-line__fields">
+                        <div className="field">
+                          <label className="field-label" htmlFor={`f10-grn-product-${index}`}>Product</label>
+                          {editable ? (
+                            <select id={`f10-grn-product-${index}`} className="field-select" value={line.product_id} disabled={busy} onChange={event => edit(index, { product_id: event.target.value, quantity: emptyQtyInputValue() })}>
+                              <option value="">Select product</option>
+                              {products.map(item => <option key={item.product_id} value={item.product_id}>{item.name} ({item.sku})</option>)}
+                            </select>
+                          ) : <strong>{product?.name ?? line.product_id}</strong>}
+                        </div>
+                        <div className="field">
+                          <label className="field-label" htmlFor={`f10-grn-expected-${index}`}>Expected base units</label>
+                          <input id={`f10-grn-expected-${index}`} className="field-input" inputMode="numeric" value={line.expected_base_quantity} disabled={!editable || busy} onChange={event => edit(index, { expected_base_quantity: event.target.value })} aria-invalid={!WHOLE.test(line.expected_base_quantity)} />
+                        </div>
+                        <div className="field">
+                          <label className="field-label" htmlFor={`f10-grn-cost-${index}`}>Unit cost (optional)</label>
+                          <input id={`f10-grn-cost-${index}`} className="field-input" inputMode="decimal" value={line.unit_cost} disabled={!editable || busy} onChange={event => edit(index, { unit_cost: event.target.value })} />
+                        </div>
+                      </div>
+                      <QtyInput
+                        productId={line.product_id}
+                        unitOfMeasure={product?.unit_of_measure ?? 'base units'}
+                        value={line.quantity}
+                        onChange={value => edit(index, { quantity: value })}
+                        label="Received quantity"
+                        allowZero
+                        disabled={!editable || busy}
+                      />
+                      <div className="field">
+                        <label className="field-label" htmlFor={`f10-grn-note-${index}`}>Short-delivery explanation {shortDelivery ? '*' : '(optional)'}</label>
+                        <input id={`f10-grn-note-${index}`} className="field-input" maxLength={2000} required={shortDelivery} value={line.short_delivery_note} disabled={!editable || busy} onChange={event => edit(index, { short_delivery_note: event.target.value })} />
+                      </div>
+                    </section>
+                  );
+                })}
               </div>
-            </section>
-
-            <section className="receiving-lines-section">
-              <div className="receiving-lines-heading">
-                <div>
-                  <h2>Received products</h2>
-                  <p>
-                    Pack quantities convert to base units. A short delivery
-                    requires an explanation. Zero received units do not create
-                    stock movements.
-                  </p>
-                </div>
-              </div>
-
+            ) : (
               <div className="table-wrap">
                 <table className="data-table receiving-detail-table">
-                  <thead>
-                    <tr>
-                      <th>Product</th>
-                      <th>Expected packs</th>
-                      <th>Received packs</th>
-                      <th>Units / pack</th>
-                      <th>Base units</th>
-                      <th>Unit cost</th>
-                      <th>Short-delivery explanation</th>
-                      <th>Movement</th>
-                      {editable && <th>Remove</th>}
-                    </tr>
-                  </thead>
-
+                  <thead><tr><th>Product</th><th>Expected base units</th><th>Received base units</th><th>Pack snapshot</th><th>Unit cost</th><th>Shortfall note</th><th>Movement</th></tr></thead>
                   <tbody>
-                    {(draft ? lines : stored).map((line, i) => {
-                      const write = draft ? line : null;
-
-                      const product = draft
-                        ? products.find(
-                            p => p.product_id === line.product_id
-                          )
-                        : null;
-
-                      const base = formatReceiptBaseUnits(
-                        line.received_packs,
-                        line.units_per_pack
-                      );
-
-                      const shortDelivery = isShortReceipt(
-                        line.received_packs,
-                        line.expected_packs
-                      );
-
-                      return (
-                        <tr
-                          key={
-                            draft
-                              ? i
-                              : (line as ReceiptLine).line_id
-                          }
-                        >
-                          <td>
-                            {editable ? (
-                              <select
-                                aria-label={`Product for line ${i + 1}`}
-                                className="field-select"
-                                value={line.product_id}
-                                onChange={e =>
-                                  edit(i, 'product_id', e.target.value)
-                                }
-                              >
-                                <option value="">Select product</option>
-
-                                {products.map(p => (
-                                  <option
-                                    key={p.product_id}
-                                    value={p.product_id}
-                                  >
-                                    {p.name} ({p.sku})
-                                  </option>
-                                ))}
-                              </select>
-                            ) : write ? (
-                              product?.name ??
-                              products.find(
-                                p => p.product_id === line.product_id
-                              )?.name ??
-                              'Unknown product'
-                            ) : (
-                              <>
-                                {(line as ReceiptLine).product_name} (
-                                {(line as ReceiptLine).sku})
-                              </>
-                            )}
-                          </td>
-
-                          {(
-                            [
-                              'expected_packs',
-                              'received_packs',
-                              'units_per_pack'
-                            ] as const
-                          ).map(k => (
-                            <td key={k}>
-                              {editable ? (
-                                <input
-                                  className="field-input"
-                                  style={{
-                                    minWidth: 90,
-                                    width: 110
-                                  }}
-                                  type="number"
-                                  min={
-                                    k === 'units_per_pack'
-                                      ? '0.0001'
-                                      : '0'
-                                  }
-                                  step="0.0001"
-                                  aria-label={`${k.replace('_', ' ')} for line ${i + 1}`}
-                                  value={line[k]}
-                                  onChange={e =>
-                                    edit(i, k, e.target.value)
-                                  }
-                                />
-                              ) : (
-                                formatReceiptDecimal(line[k])
-                              )}
-                            </td>
-                          ))}
-
-                          <td>{base}</td>
-
-                          <td>
-                            {editable ? (
-                              <input
-                                className="field-input"
-                                type="number"
-                                min="0"
-                                step="0.0001"
-                                aria-label={`Unit cost for line ${i + 1}`}
-                                value={line.unit_cost ?? ''}
-                                onChange={e =>
-                                  edit(i, 'unit_cost', e.target.value)
-                                }
-                              />
-                            ) : (
-                              formatReceiptDecimal(line.unit_cost)
-                            )}
-                          </td>
-
-                          <td>
-                            {editable ? (
-                              <input
-                                className="field-input"
-                                required={shortDelivery}
-                                aria-label={`Short delivery note for line ${i + 1}`}
-                                value={line.short_delivery_note ?? ''}
-                                onChange={e =>
-                                  edit(
-                                    i,
-                                    'short_delivery_note',
-                                    e.target.value
-                                  )
-                                }
-                              />
-                            ) : (
-                              line.short_delivery_note || '—'
-                            )}
-                          </td>
-
-                          <td>
-                            {!draft &&
-                            (line as ReceiptLine).movement_id ? (
-                              <Link
-                                to={`/movements?reference_id=${encodeURIComponent(receipt.receipt_id)}`}
-                              >
-                                {(line as ReceiptLine).movement_no}
-                              </Link>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-
-                          {editable && (
-                            <td>
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                onClick={() =>
-                                  setLines(old =>
-                                    old.filter((_, j) => j !== i)
-                                  )
-                                }
-                                type="button"
-                              >
-                                Remove
-                              </button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
+                    {stored.map(line => (
+                      <tr key={line.line_id}>
+                        <td>{line.product_name} ({line.sku})</td>
+                        <td>{multiplyLegacyDecimal(line.expected_packs, line.units_per_pack)}</td>
+                        <td>{line.base_units} {line.unit_of_measure ?? ''}</td>
+                        <td>{line.pack_factor_snapshot != null ? `${line.pack_quantity_snapshot} × ${line.pack_factor_snapshot} + ${line.loose_quantity_snapshot}` : `Historical factor: ${line.units_per_pack}`}</td>
+                        <td>{line.unit_cost ?? '—'}</td>
+                        <td>{line.short_delivery_note || '—'}</td>
+                        <td>{line.movement_id ? <Link to={`/movements?reference_id=${encodeURIComponent(receipt.receipt_id)}`}>{line.movement_no}</Link> : '—'}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-            </section>
-
-            {editable && (
-              <div className="page-actions receiving-detail-actions">
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  onClick={() =>
-                    setLines(old => [...old, blank()])
-                  }
-                >
-                  Add line
-                </button>
-
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  disabled={
-                    busy ||
-                    lines.length === 0 ||
-                    !dirty ||
-                    lines.some(l => !l.product_id)
-                  }
-                  onClick={() => void save()}
-                >
-                  {busy ? 'Working…' : 'Save draft lines'}
-                </button>
-
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  disabled={
-                    busy ||
-                    dirty ||
-                    stored.length === 0 ||
-                    stored.every(
-                      l => isZeroReceipt(l.received_packs)
-                    )
-                  }
-                  onClick={() => void post()}
-                >
-                  Review and Post GRN
-                </button>
-              </div>
             )}
-
-            {dirty && editable && (
-              <p role="status" className="receiving-notice">
-                Unsaved line changes. Save before posting.
-              </p>
-            )}
-
-            {actionError && (
-              <p className="field-error" role="alert">
-                {actionError}
-              </p>
-            )}
-
-            {notice && (
-              <p role="status" className="receiving-notice">
-                {notice}
-              </p>
-            )}
-
-            {!draft && (
-              <p className="receiving-readonly-note">
-                Posted GRNs are permanently read-only. Corrections
-                require separate auditable stock movements.
-              </p>
-            )}
-          </>
-        )
-      )}
+          </section>
+          {editable && (
+            <div className="page-actions receiving-detail-actions">
+              <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => setLines(current => [...current, newLine()])}>Add line</button>
+              <button className="btn btn-secondary" type="button" disabled={busy || lines.length === 0 || !dirty || invalid} onClick={() => void save()}>{busy ? 'Working…' : 'Save draft lines'}</button>
+              <button className="btn btn-primary" type="button" disabled={busy || dirty || stored.length === 0 || stored.every(line => /^0(?:\.0+)?$/.test(line.base_units))} onClick={() => void post()}>Review and Post GRN</button>
+            </div>
+          )}
+          {dirty && editable && <p role="status" className="receiving-notice">Unsaved changes. Save the draft before posting.</p>}
+          {invalid && editable && <p role="status" className="field-error">Check all products, whole-number quantities and required short-delivery notes.</p>}
+          {actionError && <p role="alert" className="field-error">{actionError}</p>}
+          {notice && <p role="status" className="receiving-notice">{notice}</p>}
+          {receipt.status !== 'draft' && <p className="receiving-readonly-note">Posted GRNs are permanently read-only. Historical quantities are displayed without rounding.</p>}
+        </>
+      ) : <p role="alert">GRN not found.</p>}
     </AppLayout>
   );
 }
