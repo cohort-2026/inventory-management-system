@@ -1,6 +1,10 @@
 
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  Html5Qrcode,
+  Html5QrcodeSupportedFormats,
+} from 'html5-qrcode';
 
 import AppLayout from '../components/AppLayout';
 import { useAuth } from '../utils/AuthContext';
@@ -8,18 +12,15 @@ import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import Pagination from '../components/Pagination';
 import EditProductModal from '../components/EditProductModal';
-import type {
-  EditableProduct,
-} from '../components/EditProductModal';
-import type {
-  ProductCategory,
-} from '../components/ProductForm';
+import type { EditableProduct } from '../components/EditProductModal';
+import type { ProductCategory } from '../components/ProductForm';
 
 type Product = {
   product_id: string;
   category_id: string;
   name: string;
   sku: string;
+  barcode: string | null;
   description: string | null;
   unit_of_measure: string;
   reorder_level: string | number;
@@ -35,6 +36,11 @@ type ProductListResponse = {
   pageSize: number;
 };
 
+type BarcodeLookupResponse = {
+  product?: Product;
+  error?: string;
+};
+
 type StatusFilter = 'active' | 'archived' | 'all';
 
 const API_URL =
@@ -44,8 +50,11 @@ const API_URL =
 const PAGE_SIZE = 20;
 
 export default function ProductList() {
+  const navigate = useNavigate();
   const { user } = useAuth();
+
   const isManager = user?.roleName === 'Manager';
+
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState('');
   const [status, setStatus] =
@@ -57,6 +66,17 @@ export default function ProductList() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [barcodeLoading, setBarcodeLoading] = useState(false);
+  const [barcodeError, setBarcodeError] = useState('');
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraLoading, setCameraLoading] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+
+  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const scanProcessingRef = useRef(false);
+
   const [selectedProduct, setSelectedProduct] =
     useState<EditableProduct | null>(null);
 
@@ -64,7 +84,6 @@ export default function ProductList() {
     useState<ProductCategory[]>([]);
 
   const [categoriesError, setCategoriesError] = useState('');
-
   const [categoriesLoading, setCategoriesLoading] =
     useState(true);
 
@@ -222,10 +241,202 @@ export default function ProductList() {
 
     void loadProducts();
 
-    return () => {
-      controller.abort();
-    };
+    return () => controller.abort();
   }, [page, search, status, refreshKey]);
+
+  async function handleBarcodeLookup(
+    scannedBarcode?: string,
+  ): Promise<void> {
+    const barcode = (scannedBarcode ?? barcodeInput).trim();
+
+    if (!barcode || barcodeLoading) {
+      return;
+    }
+
+    setBarcodeLoading(true);
+    setBarcodeError('');
+
+    try {
+      const response = await fetch(
+        `${API_URL}/api/products/lookup?barcode=${encodeURIComponent(barcode)}`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json',
+          },
+        },
+      );
+
+      const body: BarcodeLookupResponse = await response
+        .json()
+        .catch(() => ({} as BarcodeLookupResponse));
+
+      if (!response.ok) {
+        setBarcodeError(
+          body.error ||
+            `Barcode lookup failed (HTTP ${response.status}).`,
+        );
+        return;
+      }
+
+      if (!body.product?.product_id) {
+        setBarcodeError(
+          'The lookup returned an invalid product.',
+        );
+        return;
+      }
+
+      setBarcodeInput('');
+
+      navigate(
+        `/products/${encodeURIComponent(body.product.product_id)}`,
+      );
+    } catch (error) {
+      setBarcodeError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to look up barcode.',
+      );
+    } finally {
+      setBarcodeLoading(false);
+    }
+  }
+
+  async function stopCameraScanner(): Promise<void> {
+    const scanner = scannerRef.current;
+
+    if (!scanner) {
+      setCameraActive(false);
+      return;
+    }
+
+    scannerRef.current = null;
+    setCameraActive(false);
+
+    try {
+      await scanner.stop();
+    } catch {
+      // The scanner may already have stopped.
+    }
+
+    try {
+      scanner.clear();
+    } catch {
+      // The scanner may already have cleared.
+    }
+  }
+
+  async function startCameraScanner(): Promise<void> {
+    if (cameraLoading || cameraActive || barcodeLoading) {
+      return;
+    }
+
+    setCameraError('');
+    setBarcodeError('');
+    setCameraLoading(true);
+    scanProcessingRef.current = false;
+
+    try {
+      const scanner = new Html5Qrcode(
+        'barcode-camera-reader',
+        {
+          formatsToSupport: [
+            Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E,
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.CODE_39,
+            Html5QrcodeSupportedFormats.CODABAR,
+            Html5QrcodeSupportedFormats.ITF,
+          ],
+          verbose: false,
+        },
+      );
+
+      scannerRef.current = scanner;
+
+      await scanner.start(
+        { facingMode: 'environment' },
+        {
+          fps: 10,
+          qrbox: {
+            width: 250,
+            height: 120,
+          },
+          aspectRatio: 1.5,
+        },
+        (decodedText) => {
+          if (scanProcessingRef.current) {
+            return;
+          }
+
+          scanProcessingRef.current = true;
+
+          setBarcodeInput(decodedText);
+          setCameraError('');
+
+          void stopCameraScanner();
+          void handleBarcodeLookup(decodedText);
+        },
+        () => {
+          // No barcode detected in this frame.
+        },
+      );
+
+      setCameraActive(true);
+    } catch (error) {
+      const scanner = scannerRef.current;
+      scannerRef.current = null;
+
+      if (scanner) {
+        try {
+          await scanner.stop();
+        } catch {
+          // Camera may not have started.
+        }
+
+        try {
+          scanner.clear();
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
+
+      setCameraActive(false);
+
+      setCameraError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to start the camera. Check camera permissions.',
+      );
+    } finally {
+      setCameraLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      const scanner = scannerRef.current;
+
+      if (scanner) {
+        scannerRef.current = null;
+
+        void scanner.stop()
+          .then(() => scanner.clear())
+          .catch(() => {
+            try {
+              scanner.clear();
+            } catch {
+              // Ignore cleanup errors.
+            }
+          });
+      }
+    };
+  }, []);
 
   const totalPages = Math.max(
     1,
@@ -269,6 +480,145 @@ export default function ProductList() {
           }
         />
 
+        <section
+          aria-label="Barcode lookup"
+          style={{
+            marginBottom: '20px',
+            padding: '16px',
+            border: '1px solid #ddd',
+            borderRadius: '8px',
+          }}
+        >
+          <h2 style={{ marginTop: 0 }}>
+            Barcode Scanner
+          </h2>
+
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleBarcodeLookup();
+            }}
+            style={{
+              display: 'flex',
+              gap: '12px',
+              alignItems: 'flex-end',
+              flexWrap: 'wrap',
+              marginBottom: '12px',
+            }}
+          >
+            <div style={{ flex: '1', minWidth: '220px' }}>
+              <label
+                htmlFor="barcode-lookup"
+                className="field-label"
+              >
+                Scan or enter product barcode
+              </label>
+
+              <input
+                id="barcode-lookup"
+                className="field-input"
+                type="text"
+                value={barcodeInput}
+                placeholder="Scan barcode and press Enter"
+                maxLength={100}
+                autoComplete="off"
+                onChange={(event) => {
+                  setBarcodeInput(event.target.value);
+                  setBarcodeError('');
+                }}
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={
+                barcodeLoading || !barcodeInput.trim()
+              }
+            >
+              {barcodeLoading ? 'Looking up...' : 'Find Product'}
+            </button>
+
+            {!cameraActive && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void startCameraScanner()}
+                disabled={cameraLoading || barcodeLoading}
+              >
+                {cameraLoading
+                  ? 'Starting camera...'
+                  : 'Use Camera'}
+              </button>
+            )}
+
+            {cameraActive && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void stopCameraScanner()}
+              >
+                Stop Camera
+              </button>
+            )}
+          </form>
+
+          {barcodeError && (
+            <p
+              role="alert"
+              className="field-error"
+              style={{ marginBottom: '12px' }}
+            >
+              {barcodeError}
+            </p>
+          )}
+
+          {cameraError && (
+            <p
+              role="alert"
+              className="field-error"
+              style={{ marginBottom: '12px' }}
+            >
+              {cameraError}
+            </p>
+          )}
+
+          <div
+            id="barcode-camera-reader"
+            style={{
+              width: '100%',
+              maxWidth: '500px',
+              marginTop: '12px',
+              display: cameraActive || cameraLoading
+                ? 'block'
+                : 'none',
+            }}
+          />
+
+          {cameraActive && (
+            <p
+              role="status"
+              style={{ marginTop: '10px' }}
+            >
+              Camera active. Position the product barcode
+              inside the scanning area.
+            </p>
+          )}
+
+          {!cameraActive && !cameraLoading && (
+            <p
+              style={{
+                fontSize: '13px',
+                color: '#666',
+                marginBottom: 0,
+              }}
+            >
+              You can use a USB barcode scanner, enter a
+              barcode manually, or scan using your device camera.
+            </p>
+          )}
+        </section>
+
         <div
           className="filter-bar"
           role="search"
@@ -285,7 +635,7 @@ export default function ProductList() {
               id="product-search"
               className="field-input"
               type="search"
-              placeholder="Search by name or SKU..."
+              placeholder="Search by name, SKU or barcode..."
               value={search}
               onChange={(event) => {
                 setSearch(event.target.value);
@@ -319,7 +669,10 @@ export default function ProductList() {
             </select>
           </div>
 
-          <div style={{ alignSelf: 'end' }} className="product-list-filter-actions">
+          <div
+            style={{ alignSelf: 'end' }}
+            className="product-list-filter-actions"
+          >
             <button
               type="button"
               className="btn btn-secondary"
@@ -379,6 +732,11 @@ export default function ProductList() {
                   mono: true,
                 },
                 {
+                  header: 'Barcode',
+                  render: (product) => product.barcode || '—',
+                  mono: true,
+                },
+                {
                   header: 'Category',
                   render: (product) =>
                     getCategoryName(product.category_id),
@@ -418,7 +776,12 @@ export default function ProductList() {
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          onClick={() => setSelectedProduct(product)}
+                          onClick={() =>
+                            setSelectedProduct({
+                              ...product,
+                              barcode: product.barcode ?? null,
+                            })
+                          }
                         >
                           Edit
                         </button>

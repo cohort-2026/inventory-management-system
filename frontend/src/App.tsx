@@ -36,6 +36,7 @@ import Receiving from "./pages/Receiving";
 import ReceivingDetail from "./pages/ReceivingDetail";
 import Reorder from "./pages/Reorder";
 import IncomingTransfers from "./pages/IncomingTransfers";
+import ShelfLabels from "./pages/ShelfLabels";
 
 function LegacyInventoryRedirect() {
   const location = useLocation();
@@ -146,6 +147,14 @@ function App() {
               <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <TransferStock />
               </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/shelf-labels"
+            element={
+              <ProtectedRoute>
+                <ShelfLabels />
+             </ProtectedRoute>
             }
           />
 

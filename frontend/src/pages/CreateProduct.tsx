@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router-dom';
 
 import AppLayout from '../components/AppLayout';
 import PageHeader from '../components/PageHeader';
-
 import ProductForm from '../components/ProductForm';
 
 import type {
@@ -27,12 +26,6 @@ type CreateResponse = {
   product?: CreatedProduct;
   error?: string;
 };
-
-// type CategoriesResponse =
-//   | ProductCategory[]
-//   | {
-//       items: ProductCategory[];
-//     };
 
 export default function CreateProduct() {
   const navigate = useNavigate();
@@ -135,6 +128,7 @@ export default function CreateProduct() {
     const payload = {
       name: values.name.trim(),
       sku: values.sku.trim(),
+      barcode: values.barcode.trim() || null,
       category_id: values.category_id,
       unit_of_measure: values.unit_of_measure.trim(),
       reorder_level: reorderLevel,
@@ -164,17 +158,28 @@ export default function CreateProduct() {
             ? body.error
             : `Unable to create product (HTTP ${response.status}).`;
 
+        const lowerMessage = message.toLowerCase();
+
         if (response.status === 409) {
-          setServerErrors({
-            sku: message,
-          });
+          if (lowerMessage.includes('barcode')) {
+            setServerErrors({
+              barcode: message,
+            });
+          } else {
+            setServerErrors({
+              sku: message,
+            });
+          }
+
           return;
         }
 
         if (response.status === 400) {
-          const lowerMessage = message.toLowerCase();
-
-          if (lowerMessage.includes('category')) {
+          if (lowerMessage.includes('barcode')) {
+            setServerErrors({
+              barcode: message,
+            });
+          } else if (lowerMessage.includes('category')) {
             setServerErrors({
               category_id: message,
             });
@@ -205,17 +210,16 @@ export default function CreateProduct() {
         return;
       }
 
-      if (response.status !== 201 ||
-          !body.product?.product_id) {
+      if (
+        response.status !== 201 ||
+        !body.product?.product_id
+      ) {
         setSubmitError(
           'Product creation returned an unexpected response.',
         );
         return;
       }
 
-      // The details page currently contains mock data.
-      // Redirect to the live Product List until
-      // GET /api/products/:id is integrated.
       navigate('/product_list', {
         replace: true,
       });
@@ -248,19 +252,19 @@ export default function CreateProduct() {
       )}
 
       {!categoriesLoading &&
-       !categoriesError &&
-       categories.length === 0 && (
-        <p
-          role="alert"
-          className="field-error"
-          style={{
-            marginBottom: 'var(--space-4)',
-          }}
-        >
-          No categories are available.
-          A category is required to create a product.
-        </p>
-      )}
+        !categoriesError &&
+        categories.length === 0 && (
+          <p
+            role="alert"
+            className="field-error"
+            style={{
+              marginBottom: 'var(--space-4)',
+            }}
+          >
+            No categories are available.
+            A category is required to create a product.
+          </p>
+        )}
 
       <ProductForm
         mode="create"
