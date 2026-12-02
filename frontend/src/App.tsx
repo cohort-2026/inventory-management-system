@@ -40,6 +40,7 @@ import ShelfLabels from "./pages/ShelfLabels";
 
 function LegacyInventoryRedirect() {
   const location = useLocation();
+
   return <Navigate to={`/inventory${location.search}`} replace />;
 }
 
@@ -60,13 +61,20 @@ function LegacyProductRedirect() {
 
 function LegacyCountRedirect() {
   const location = useLocation();
+
   return <Navigate to={`/counts${location.search}`} replace />;
 }
 
 function LegacyCountDetailRedirect() {
   const location = useLocation();
-  const countId = location.pathname.split('/').pop() ?? '';
-  return <Navigate to={`/counts/${encodeURIComponent(countId)}${location.search}`} replace />;
+  const countId = location.pathname.split("/").pop() ?? "";
+
+  return (
+    <Navigate
+      to={`/counts/${encodeURIComponent(countId)}${location.search}`}
+      replace
+    />
+  );
 }
 
 function App() {
@@ -114,10 +122,11 @@ function App() {
             }
           />
 
+          {/* Only Managers and Inventory Staff can create products. */}
           <Route
             path="/create_product"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <CreateProduct />
               </ProtectedRoute>
             }
@@ -126,7 +135,7 @@ function App() {
           <Route
             path="/products/new"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <CreateProduct />
               </ProtectedRoute>
             }
@@ -149,26 +158,37 @@ function App() {
               </ProtectedRoute>
             }
           />
+
           <Route
             path="/shelf-labels"
             element={
               <ProtectedRoute>
                 <ShelfLabels />
-             </ProtectedRoute>
+              </ProtectedRoute>
             }
           />
 
           <Route
-            path="/inventory_overview" element={<LegacyInventoryRedirect />}
+            path="/inventory_overview"
+            element={<LegacyInventoryRedirect />}
           />
 
           <Route
             path="/inventory"
-            element={<ProtectedRoute><InventoryOverview /></ProtectedRoute>}
+            element={
+              <ProtectedRoute>
+                <InventoryOverview />
+              </ProtectedRoute>
+            }
           />
+
           <Route
             path="/counts"
-            element={<ProtectedRoute><InventoryCount /></ProtectedRoute>}
+            element={
+              <ProtectedRoute>
+                <InventoryCount />
+              </ProtectedRoute>
+            }
           />
 
           <Route
@@ -182,17 +202,29 @@ function App() {
 
           <Route
             path="/counts/:countId"
-            element={<ProtectedRoute><InventoryCountDetail /></ProtectedRoute>}
+            element={
+              <ProtectedRoute>
+                <InventoryCountDetail />
+              </ProtectedRoute>
+            }
           />
 
           <Route
             path="/inventory_count"
-            element={<ProtectedRoute><LegacyCountRedirect /></ProtectedRoute>}
+            element={
+              <ProtectedRoute>
+                <LegacyCountRedirect />
+              </ProtectedRoute>
+            }
           />
 
           <Route
             path="/inventory_count/:countId"
-            element={<ProtectedRoute><LegacyCountDetailRedirect /></ProtectedRoute>}
+            element={
+              <ProtectedRoute>
+                <LegacyCountDetailRedirect />
+              </ProtectedRoute>
+            }
           />
 
           <Route
@@ -209,9 +241,33 @@ function App() {
             element={<LegacyMovementRedirect />}
           />
 
-          <Route path="/suppliers" element={<ProtectedRoute><Suppliers /></ProtectedRoute>} />
-          <Route path="/receiving" element={<ProtectedRoute><Receiving /></ProtectedRoute>} />
-          <Route path="/receiving/:id" element={<ProtectedRoute><ReceivingDetail /></ProtectedRoute>} />
+          <Route
+            path="/suppliers"
+            element={
+              <ProtectedRoute>
+                <Suppliers />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/receiving"
+            element={
+              <ProtectedRoute>
+                <Receiving />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/receiving/:id"
+            element={
+              <ProtectedRoute>
+                <ReceivingDetail />
+              </ProtectedRoute>
+            }
+          />
+
           <Route
             path="/locations"
             element={
@@ -222,16 +278,18 @@ function App() {
           />
 
           <Route path="/verify-email" element={<VerifyEmailPage />} />
+
           <Route
             path="/resend-verification"
             element={<ResendVerificationPage />}
           />
+
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
 
           <Route
-           path="/reorder"
-           element={
+            path="/reorder"
+            element={
               <ProtectedRoute>
                 <Reorder />
               </ProtectedRoute>
@@ -250,19 +308,11 @@ function App() {
           <Route
             path="/incoming-transfers"
             element={
-             <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
-             <IncomingTransfers />
-             </ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
+                <IncomingTransfers />
+              </ProtectedRoute>
             }
-         />
-         <Route
-          path="/transfer_stock"
-          element={
-           <ProtectedRoute allowedRoles={["Manager"]}>
-           <TransferStock />
-           </ProtectedRoute>
-          }
-        />
+          />
 
           <Route path="*" element={<NotFound />} />
         </Routes>
