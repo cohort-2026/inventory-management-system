@@ -53,7 +53,11 @@ export default function ProductList() {
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  const isManager = user?.roleName === 'Manager';
+  const canEditProduct =
+    user?.roleName === 'Manager' ||
+    user?.roleName === 'Inventory Staff';
+
+  const canCreateProduct = canEditProduct;
 
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState('');
@@ -471,12 +475,14 @@ export default function ProductList() {
         <PageHeader
           title="Products"
           actions={
-            <Link
-              to="/products/new"
-              className="btn btn-primary"
-            >
-              + Create Product
-            </Link>
+            canCreateProduct ? (
+              <Link
+                to="/products/new"
+                className="btn btn-primary"
+              >
+                + Create Product
+              </Link>
+            ) : undefined
           }
         />
 
@@ -772,7 +778,7 @@ export default function ProductList() {
                         View Details
                       </Link>
 
-                      {isManager && (
+                      {canEditProduct && (
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
@@ -818,7 +824,7 @@ export default function ProductList() {
           </>
         ) : null}
 
-        {isManager && selectedProduct && (
+        {canEditProduct && selectedProduct && (
           <EditProductModal
             key={selectedProduct.product_id}
             product={selectedProduct}

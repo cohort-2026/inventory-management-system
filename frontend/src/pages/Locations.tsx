@@ -1,6 +1,8 @@
+
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import AppLayout from "../components/AppLayout";
 import PageHeader from "../components/PageHeader";
+import { useAuth } from "../utils/AuthContext";
 import "./Locations.css";
 
 type Location = {
@@ -9,9 +11,10 @@ type Location = {
   name: string;
 };
 
-// Use the same API origin configured for authentication and inventory.
-// The production Vercel rewrite expects /api/locations (without a trailing slash).
-const API_ORIGIN = (import.meta.env.VITE_API_URL ?? window.location.origin).replace(/\/+$/, "");
+const API_ORIGIN = (
+  import.meta.env.VITE_API_URL ?? window.location.origin
+).replace(/\/+$/, "");
+
 const API_URL = `${API_ORIGIN}/api/locations`;
 
 function isLocation(value: unknown): value is Location {
@@ -34,12 +37,17 @@ async function fetchLocations(): Promise<Location[]> {
   });
 
   if (!response.ok) {
-    throw new Error(`Could not load locations (HTTP ${response.status}).`);
+    throw new Error(
+      `Could not load locations (HTTP ${response.status}).`
+    );
   }
 
   const contentType = response.headers.get("content-type") ?? "";
+
   if (!contentType.toLowerCase().includes("application/json")) {
-    throw new Error("Locations API returned a non-JSON response. Check the production API rewrite.");
+    throw new Error(
+      "Locations API returned a non-JSON response. Check the production API rewrite."
+    );
   }
 
   const data: unknown = await response.json();
@@ -53,17 +61,27 @@ async function fetchLocations(): Promise<Location[]> {
       : null;
 
   if (!list || !list.every(isLocation)) {
-    throw new Error("The server returned an unexpected locations response.");
+    throw new Error(
+      "The server returned an unexpected locations response."
+    );
   }
 
   return list;
 }
 
 function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "An unexpected error occurred.";
+  return error instanceof Error
+    ? error.message
+    : "An unexpected error occurred.";
 }
 
 export default function Locations() {
+  const { user } = useAuth();
+
+  const canCreateLocation =
+    user?.roleName === "Manager" ||
+    user?.roleName === "Inventory Staff";
+
   const [locations, setLocations] = useState<Location[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -75,28 +93,6 @@ export default function Locations() {
   const [description, setDescription] = useState("");
   const [address, setAddress] = useState("");
   const [status, setStatus] = useState<"active" | "inactive">("active");
-
-  useEffect(() => {
-    let active = true;
-
-    fetchLocations()
-      .then((list) => {
-        if (active) {
-          setLocations(list);
-          setLoadError("");
-        }
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadError(getErrorMessage(error));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const refreshLocations = useCallback(async () => {
     setLoading(true);
@@ -111,9 +107,39 @@ export default function Locations() {
     }
   }, []);
 
+  useEffect(() => {
+    let active = true;
+
+    fetchLocations()
+      .then((list) => {
+        if (active) {
+          setLocations(list);
+          setLoadError("");
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setLoadError(getErrorMessage(error));
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    if (!canCreateLocation) {
+      setFormError("You do not have permission to create locations.");
+      return;
+    }
 
     setFormError("");
     setSuccessMessage("");
@@ -122,7 +148,9 @@ export default function Locations() {
     const cleanName = name.trim();
 
     if (!cleanCode || !cleanName) {
-      setFormError("Enter both a location code and a location name.");
+      setFormError(
+        "Enter both a location code and a location name."
+      );
       return;
     }
 
@@ -154,12 +182,15 @@ export default function Locations() {
           if (data && typeof data === "object") {
             if ("error" in data && typeof data.error === "string") {
               message = data.error;
-            } else if ("message" in data && typeof data.message === "string") {
+            } else if (
+              "message" in data &&
+              typeof data.message === "string"
+            ) {
               message = data.message;
             }
           }
         } catch {
-          // Retain the HTTP status message if the response is not JSON.
+          // Keep the HTTP status message.
         }
 
         setFormError(message);
@@ -167,11 +198,13 @@ export default function Locations() {
       }
 
       const contentType = response.headers.get("content-type") ?? "";
+
       if (!contentType.toLowerCase().includes("application/json")) {
-        throw new Error("Locations API returned a non-JSON response. The location was not confirmed as created.");
+        throw new Error(
+          "Locations API returned a non-JSON response. The location was not confirmed as created."
+        );
       }
 
-      // Clear the form after successful creation.
       setCode("");
       setName("");
       setDescription("");
@@ -180,9 +213,7 @@ export default function Locations() {
 
       setSuccessMessage("Location created successfully.");
 
-      // Refresh the locations table.
       await refreshLocations();
-
     } catch (error: unknown) {
       setFormError(getErrorMessage(error));
     } finally {
@@ -209,147 +240,159 @@ export default function Locations() {
         />
 
         <div className="locations-layout">
-          <section
-            className="locations-panel"
-            aria-labelledby="create-location-title"
-          >
-            <h2 id="create-location-title">Create a location</h2>
+          {canCreateLocation && (
+            <section
+              className="locations-panel"
+              aria-labelledby="create-location-title"
+            >
+              <h2 id="create-location-title">Create a location</h2>
 
-            <form onSubmit={handleSubmit}>
+              <form onSubmit={handleSubmit}>
+                <div className="field">
+                  <label className="field-label" htmlFor="location-code">
+                    Location code *
+                  </label>
 
-              {/* Location Code */}
-              <div className="field">
-                <label className="field-label" htmlFor="location-code">
-                  Location code *
-                </label>
+                  <input
+                    className="field-input"
+                    id="location-code"
+                    name="code"
+                    type="text"
+                    value={code}
+                    onChange={(event) => setCode(event.target.value)}
+                    placeholder="e.g. WH-001"
+                    required
+                    disabled={saving}
+                  />
+                </div>
 
-                <input
-                  className="field-input"
-                  id="location-code"
-                  name="code"
-                  type="text"
-                  value={code}
-                  onChange={(event) => setCode(event.target.value)}
-                  placeholder="e.g. WH-001"
-                  required
-                  disabled={saving}
-                />
-              </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="location-name">
+                    Location name *
+                  </label>
 
-              {/* Location Name */}
-              <div className="field">
-                <label className="field-label" htmlFor="location-name">
-                  Location name *
-                </label>
+                  <input
+                    className="field-input"
+                    id="location-name"
+                    name="name"
+                    type="text"
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder="e.g. Main Warehouse"
+                    required
+                    disabled={saving}
+                  />
+                </div>
 
-                <input
-                  className="field-input"
-                  id="location-name"
-                  name="name"
-                  type="text"
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="e.g. Main Warehouse"
-                  required
-                  disabled={saving}
-                />
-              </div>
+                <div className="field">
+                  <label
+                    className="field-label"
+                    htmlFor="location-description"
+                  >
+                    Description
+                  </label>
 
-              {/* Description */}
-              <div className="field">
-                <label className="field-label" htmlFor="location-description">
-                  Description
-                </label>
+                  <textarea
+                    className="field-input"
+                    id="location-description"
+                    name="description"
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    placeholder="Describe this storage location..."
+                    rows={3}
+                    disabled={saving}
+                  />
+                </div>
 
-                <textarea
-                  className="field-input"
-                  id="location-description"
-                  name="description"
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  placeholder="Describe this storage location..."
-                  rows={3}
-                  disabled={saving}
-                />
-              </div>
+                <div className="field">
+                  <label
+                    className="field-label"
+                    htmlFor="location-address"
+                  >
+                    Address
+                  </label>
 
-              {/* Address */}
-              <div className="field">
-                <label className="field-label" htmlFor="location-address">
-                  Address
-                </label>
+                  <input
+                    className="field-input"
+                    id="location-address"
+                    name="address"
+                    type="text"
+                    value={address}
+                    onChange={(event) => setAddress(event.target.value)}
+                    placeholder="e.g. Johannesburg, Gauteng"
+                    disabled={saving}
+                  />
+                </div>
 
-                <input
-                  className="field-input"
-                  id="location-address"
-                  name="address"
-                  type="text"
-                  value={address}
-                  onChange={(event) => setAddress(event.target.value)}
-                  placeholder="e.g. Johannesburg, Gauteng"
-                  disabled={saving}
-                />
-              </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="location-status">
+                    Status
+                  </label>
 
-              {/* Status */}
-              <div className="field">
-                <label className="field-label" htmlFor="location-status">
-                  Status
-                </label>
+                  <select
+                    className="field-input"
+                    id="location-status"
+                    name="status"
+                    value={status}
+                    onChange={(event) =>
+                      setStatus(
+                        event.target.value as "active" | "inactive"
+                      )
+                    }
+                    disabled={saving}
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </div>
 
-                <select
-                  className="field-input"
-                  id="location-status"
-                  name="status"
-                  value={status}
-                  onChange={(event) =>
-                    setStatus(event.target.value as "active" | "inactive")
-                  }
+                {formError && (
+                  <p className="locations-error" role="alert">
+                    {formError}
+                  </p>
+                )}
+
+                {successMessage && (
+                  <p className="locations-success" role="status">
+                    {successMessage}
+                  </p>
+                )}
+
+                <button
+                  className="btn btn-primary"
+                  type="submit"
                   disabled={saving}
                 >
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
-                </select>
-              </div>
+                  {saving ? "Saving..." : "Create Location"}
+                </button>
+              </form>
+            </section>
+          )}
 
-              {/* Error Message */}
-              {formError && (
-                <p className="locations-error" role="alert">
-                  {formError}
-                </p>
-              )}
-
-              {/* Success Message */}
-              {successMessage && (
-                <p className="locations-success" role="status">
-                  {successMessage}
-                </p>
-              )}
-
-              {/* Submit Button */}
-              <button
-                className="btn btn-primary"
-                type="submit"
-                disabled={saving}
-              >
-                {saving ? "Saving..." : "Create Location"}
-              </button>
-
-            </form>
-          </section>
-
-          <section className="locations-panel" aria-labelledby="all-locations-title">
+          <section
+            className="locations-panel"
+            aria-labelledby="all-locations-title"
+          >
             <div className="locations-list-heading">
               <h2 id="all-locations-title">All locations</h2>
+
               {!loading && !loadError && (
-                <span className="locations-count">{locations.length} total</span>
+                <span className="locations-count">
+                  {locations.length} total
+                </span>
               )}
             </div>
+
             {loading ? (
-              <p className="locations-state" role="status">Loading locations...</p>
+              <p className="locations-state" role="status">
+                Loading locations...
+              </p>
             ) : loadError ? (
               <div className="locations-state">
-                <p className="locations-error" role="alert">{loadError}</p>
+                <p className="locations-error" role="alert">
+                  {loadError}
+                </p>
+
                 <button
                   className="btn btn-secondary"
                   type="button"
@@ -359,7 +402,9 @@ export default function Locations() {
                 </button>
               </div>
             ) : locations.length === 0 ? (
-              <p className="locations-state">No locations have been created yet.</p>
+              <p className="locations-state">
+                No locations have been created yet.
+              </p>
             ) : (
               <div className="locations-table-wrap">
                 <table className="locations-table">
@@ -369,6 +414,7 @@ export default function Locations() {
                       <th scope="col">Location name</th>
                     </tr>
                   </thead>
+
                   <tbody>
                     {locations.map((location) => (
                       <tr key={location.location_id}>
