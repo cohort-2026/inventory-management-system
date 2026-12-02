@@ -16,6 +16,7 @@ export type Supplier = {
 
 export type Receipt = {
   receipt_id: string;
+  purchase_order_id?: string | null;
   receipt_no: string;
   status: 'draft' | 'posted';
   supplier_id: string;
@@ -30,6 +31,9 @@ export type Receipt = {
 
 export type ReceiptLine = {
   line_id: string;
+  purchase_order_line_id?: string | null;
+  po_overreceipt_confirmed?: boolean;
+  po_overreceipt_note?: string | null;
   line_number: number;
   product_id: string;
   product_name: string;
@@ -65,8 +69,11 @@ export type Location = {
 };
 
 export type EditableLine = {
+  purchase_order_line_id?: string | null;
+  po_overreceipt_confirmed?: boolean;
+  po_overreceipt_note?: string | null;
   product_id: string;
-  expected_base_quantity: string;
+  expected_base_quantity?: string;
   quantity: {
     pack_id: string | null;
     pack_quantity: string;

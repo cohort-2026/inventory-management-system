@@ -2,7 +2,7 @@ import type { Response } from 'express';
 import type { PoolClient } from 'pg';
 import type { SessionAuthenticatedRequest } from '../middleware/requireSession';
 import { dbPool } from '../db/pool';
-import { withTransaction } from '../db/withTransaction';
+import { withTransaction, TransactionConcurrencyError } from '../db/withTransaction';
 import { postMovement } from '../services/stockMovementService';
 import { StockRuleError } from '../services/stockRules';
 
@@ -15,7 +15,7 @@ class ApiError extends Error {
 }
 
 function fail(res: Response, e: unknown): void {
-  if (e instanceof ApiError || e instanceof StockRuleError) {
+  if (e instanceof ApiError || e instanceof StockRuleError || e instanceof TransactionConcurrencyError) {
     res.status(e.statusCode).json({ error: e.message });
     return;
   }
@@ -71,6 +71,20 @@ function whole(raw: unknown, name: string): string {
   return raw;
 }
 
+function databaseWholeBigInt(value: string, name: string): bigint {
+  const match = /^(\d+)(?:\.0+)?$/.exec(value);
+
+  if (!match?.[1]) {
+    throw new ApiError(
+      409,
+      `${name} must be a whole number. Received: ${value}`
+    );
+  }
+
+  return BigInt(match[1]);
+}
+
+
 type ReceiptQuantity = {
   pack_id: string | null;
   pack_quantity: string;
@@ -123,6 +137,70 @@ function who(req: SessionAuthenticatedRequest): string {
 
 function receiptId(req: SessionAuthenticatedRequest): string {
   return id(req.params.id, 'receipt ID');
+}
+
+// F12-C: immutable ordered quantity is measured in base units. Posted GRNs alone
+// count as received; draft GRNs never reserve or change on-order quantities.
+type PoRow = { purchase_order_id: string; po_no: string; status: string;
+  supplier_id: string; location_id: string };
+async function lockPo(client: PoolClient, poId: string): Promise<PoRow> {
+  const r = await client.query<PoRow>(
+    `SELECT purchase_order_id,po_no,status,supplier_id,location_id
+     FROM public.purchase_orders WHERE purchase_order_id=$1 FOR UPDATE`, [poId]);
+  if (!r.rows[0]) throw new ApiError(404, 'Purchase order not found.');
+  return r.rows[0];
+}
+function receivingAllowed(po: PoRow): void {
+  if (po.status !== 'SENT' && po.status !== 'PARTIAL') {
+    throw new ApiError(409, 'Only SENT or PARTIAL purchase orders may receive goods.');
+  }
+}
+async function orderedLines(client: PoolClient, poId: string) {
+  const r = await client.query<{
+    purchase_order_line_id: string; product_id: string; ordered_base_quantity: string;
+    received_base_quantity: string; outstanding_base_quantity: string;
+  }>(`SELECT pol.purchase_order_line_id,pol.product_id,
+      pol.ordered_base_quantity::text AS ordered_base_quantity,
+      COALESCE(rcv.received,0)::text AS received_base_quantity,
+      GREATEST(pol.ordered_base_quantity-COALESCE(rcv.received,0),0)::text AS outstanding_base_quantity
+    FROM public.purchase_order_lines pol
+    LEFT JOIN LATERAL (
+      SELECT SUM(gl.received_packs*gl.units_per_pack) AS received
+      FROM public.goods_receipt_lines gl
+      JOIN public.goods_receipts gr ON gr.receipt_id=gl.receipt_id
+      WHERE gl.purchase_order_line_id=pol.purchase_order_line_id
+        AND gr.purchase_order_id=pol.purchase_order_id AND gr.status='posted'
+    ) rcv ON true
+    WHERE pol.purchase_order_id=$1 ORDER BY pol.line_number`, [poId]);
+  return r.rows;
+}
+async function setPoStatusAfterPost(client: PoolClient, po: PoRow, actorId: string, rid: string) {
+  const lines = await orderedLines(client, po.purchase_order_id);
+  const allFilled = 
+        lines.length > 0 &&
+        lines.every((line) => {
+          const received = databaseWholeBigInt(
+            line.received_base_quantity,
+            'PO cumulative received quantity'
+          );
+
+          const ordered = databaseWholeBigInt(
+            line.ordered_base_quantity,
+            'PO ordered quantity'
+          );
+
+          return received >= ordered;
+        });
+        
+  const next = allFilled ? 'RECEIVED' : 'PARTIAL';
+
+  await client.query(`UPDATE public.purchase_orders
+    SET status=$2, updated_at=now() WHERE purchase_order_id=$1`, [po.purchase_order_id,next]);
+  await client.query(`INSERT INTO public.purchase_order_events
+    (purchase_order_id,event_type,actor_id,goods_receipt_id,from_status,to_status,note)
+    VALUES ($1,'GRN_POSTED',$2,$3,$4,$5,$6)`,
+    [po.purchase_order_id,actorId,rid,po.status,next,`Posted GRN ${rid}`]);
+  return next;
 }
 
 async function active(client: PoolClient, table: 'suppliers' | 'locations', key: string, value: string) {
@@ -213,18 +291,46 @@ export async function getReceipt(req: SessionAuthenticatedRequest, res: Response
 export async function createReceipt(req: SessionAuthenticatedRequest, res: Response) {
   try {
     const o = obj(req.body);
-    fields(o, ['supplier_id', 'location_id', 'delivery_note', 'notes']);
-    const supplier = id(o.supplier_id, 'supplier_id'), location = id(o.location_id, 'location_id'), note = str(o.delivery_note, 'delivery_note', 120)!, notes = str(o.notes, 'notes', 2000, false), user = who(req);
+    fields(o, ['supplier_id', 'location_id', 'delivery_note', 'notes', 'purchase_order_id']);
+    const poId = o.purchase_order_id == null ? null : id(o.purchase_order_id, 'purchase_order_id');
+    const supplier = o.supplier_id == null ? null : id(o.supplier_id, 'supplier_id');
+    const location = o.location_id == null ? null : id(o.location_id, 'location_id');
+    const note = str(o.delivery_note, 'delivery_note', 120)!;
+    const notes = str(o.notes, 'notes', 2000, false), user = who(req);
+    if (!poId && (!supplier || !location)) {
+      throw new ApiError(400, 'supplier_id and location_id are required for stand-alone GRNs.');
+    }
     const result = await withTransaction(async c => {
-      await active(c, 'suppliers', 'supplier_id', supplier);
-      await active(c, 'locations', 'location_id', location);
-      const r = await c.query(`INSERT INTO public.goods_receipts(receipt_no,supplier_id,location_id,delivery_note,notes,created_by) VALUES ('GRN-'||lpad(nextval('public.f06_receipt_no_seq')::text,6,'0'),$1,$2,$3,$4,$5) RETURNING *`, [supplier, location, note, notes, user]);
+      let finalSupplier = supplier, finalLocation = location;
+      if (poId) {
+        const po = await lockPo(c, poId);
+        receivingAllowed(po);
+        if (supplier && supplier !== po.supplier_id) throw new ApiError(400, 'Supplier differs from purchase order.');
+        if (location && location !== po.location_id) throw new ApiError(400, 'Location differs from purchase order.');
+        finalSupplier = po.supplier_id; finalLocation = po.location_id;
+      }
+      await active(c, 'suppliers', 'supplier_id', finalSupplier!);
+      await active(c, 'locations', 'location_id', finalLocation!);
+      const r = await c.query(`INSERT INTO public.goods_receipts
+        (receipt_no,supplier_id,location_id,delivery_note,notes,created_by,purchase_order_id)
+        VALUES ('GRN-'||lpad(nextval('public.f06_receipt_no_seq')::text,6,'0'),$1,$2,$3,$4,$5,$6) RETURNING *`,
+        [finalSupplier,finalLocation,note,notes,user,poId]);
       return r.rows[0];
     });
     res.status(201).json({ receipt: result });
-  } catch (e) {
-    fail(res, e);
-  }
+  } catch (e) { fail(res,e); }
+}
+
+// Convenience route POST /api/purchase-orders/:id/receipts. Uses the same F06
+// creation transaction and validation as POST /api/receipts.
+export async function createReceiptForPurchaseOrder(req: SessionAuthenticatedRequest, res: Response): Promise<void> {
+  try {
+    const poId = id(req.params.id, 'purchase_order ID');
+    const input = obj(req.body);
+    fields(input, ['delivery_note', 'notes']);
+    req.body = { ...input, purchase_order_id: poId };
+    await createReceipt(req, res);
+  } catch (e) { fail(res,e); }
 }
 
 export async function replaceReceiptLines(
@@ -241,7 +347,10 @@ export async function replaceReceiptLines(
     const lines = o.lines.map((raw, index) => {
       const l = obj(raw);
       // Reject all legacy client-defined conversion factors and calculated totals.
-      fields(l, ['product_id', 'expected_base_quantity', 'quantity', 'unit_cost', 'short_delivery_note']);
+      fields(l, ['product_id', 'purchase_order_line_id', 'expected_base_quantity', 'quantity', 'unit_cost', 'short_delivery_note', 'po_overreceipt_confirmed', 'po_overreceipt_note']);
+      if (l.po_overreceipt_confirmed !== undefined && typeof l.po_overreceipt_confirmed !== 'boolean') {
+        throw new ApiError(400, 'po_overreceipt_confirmed must be a boolean.');
+      }
       const q = obj(l.quantity);
       fields(q, ['pack_id', 'pack_quantity', 'loose_quantity']);
       const packId = q.pack_id === null ? null : id(q.pack_id, `lines[${index}].pack_id`);
@@ -252,46 +361,75 @@ export async function replaceReceiptLines(
       }
       return {
         product_id: id(l.product_id, `lines[${index}].product_id`),
-        expected_base_quantity: whole(l.expected_base_quantity, `lines[${index}].expected_base_quantity`),
+        purchase_order_line_id: l.purchase_order_line_id == null ? null : id(l.purchase_order_line_id, `lines[${index}].purchase_order_line_id`),
+        expected_base_quantity: l.expected_base_quantity === undefined ? null : whole(l.expected_base_quantity, `lines[${index}].expected_base_quantity`),
         quantity: { pack_id: packId, pack_quantity: packQuantity, loose_quantity: looseQuantity },
         unit_cost: l.unit_cost == null ? null : qty(l.unit_cost, 'unit_cost'),
-        short_delivery_note: str(l.short_delivery_note, 'short_delivery_note', 2000, false)
+        short_delivery_note: str(l.short_delivery_note, 'short_delivery_note', 2000, false),
+        po_overreceipt_confirmed: l.po_overreceipt_confirmed === true,
+        po_overreceipt_note: str(l.po_overreceipt_note, 'po_overreceipt_note', 2000, false),
+        has_overreceipt_confirmation: l.po_overreceipt_confirmed !== undefined
       };
     });
     if (new Set(lines.map(l => l.product_id)).size !== lines.length) {
       throw new ApiError(400, 'Each product may occur only once per GRN.');
     }
     const result = await withTransaction(async client => {
-      const receipt = await client.query<{status: string}>(
-        'SELECT status FROM public.goods_receipts WHERE receipt_id=$1 FOR UPDATE', [rid]
-      );
+      // Lock the PO before the GRN, matching posting and PO closure's lock order.
+      const linked = await client.query<{purchase_order_id:string|null}>(
+        'SELECT purchase_order_id FROM public.goods_receipts WHERE receipt_id=$1', [rid]);
+      if (!linked.rows[0]) throw new ApiError(404, 'GRN not found.');
+      const po = linked.rows[0].purchase_order_id ? await lockPo(client,linked.rows[0].purchase_order_id) : null;
+      if (po) receivingAllowed(po);
+      const receipt = await client.query<{status:string;purchase_order_id:string|null}>(
+        'SELECT status,purchase_order_id FROM public.goods_receipts WHERE receipt_id=$1 FOR UPDATE', [rid]);
       if (!receipt.rows[0]) throw new ApiError(404, 'GRN not found.');
+      if (receipt.rows[0].purchase_order_id !== (po?.purchase_order_id ?? null)) throw new ApiError(409, 'GRN purchase-order link changed. Retry.');
       if (receipt.rows[0].status !== 'draft') throw new ApiError(409, 'Posted GRNs are read-only.');
-
-      // Validate *all* lines before deleting old ones. Transaction rollback protects drafts.
+      const poLines = po ? await orderedLines(client,po.purchase_order_id) : [];
+      const poById = new Map(poLines.map(l => [l.purchase_order_line_id,l]));
       const prepared = [];
       for (const line of lines) {
-        const converted = await resolveReceiptQuantity(client, line.product_id, line.quantity);
-        const expected = BigInt(line.expected_base_quantity);
-        if (BigInt(converted.base) < expected && !line.short_delivery_note) {
-          throw new ApiError(400, 'Short-delivery explanation is required.');
+        const converted = await resolveReceiptQuantity(client,line.product_id,line.quantity);
+        let expected = BigInt(line.expected_base_quantity ?? '0');
+        let shortNote = line.short_delivery_note;
+        if (po) {
+          if (!line.purchase_order_line_id) throw new ApiError(400, 'Every PO-linked GRN line requires purchase_order_line_id.');
+          const ordered = poById.get(line.purchase_order_line_id);
+          if (!ordered || ordered.product_id !== line.product_id) throw new ApiError(400, 'Receipt line does not match a line on this purchase order.');
+          expected = BigInt(ordered.outstanding_base_quantity);
+          // Partial PO deliveries are expected; remaining units stay on order.
+          if (BigInt(converted.base) < expected && !shortNote) {
+            shortNote = 'Partial delivery against purchase order; remaining quantity outstanding.';
+          }
+        } else if (line.purchase_order_line_id || line.has_overreceipt_confirmation || line.po_overreceipt_note) {
+          throw new ApiError(400, 'Purchase-order fields cannot be supplied on stand-alone GRNs.');
         }
-        prepared.push({ ...line, base: converted.base, factor: converted.factor });
+        if (!po && line.expected_base_quantity === null) throw new ApiError(400, 'expected_base_quantity is required for stand-alone GRNs.');
+        if (BigInt(converted.base) < expected && !shortNote) throw new ApiError(400, 'Short-delivery explanation is required.');
+        // For linked receipts, confirmed overages are checked again at POST.
+        if (line.po_overreceipt_confirmed && !line.po_overreceipt_note) throw new ApiError(400, 'Overreceipt explanation is required when confirming an excess.');
+        if (!po && line.po_overreceipt_confirmed) throw new ApiError(400, 'Overreceipt confirmation requires a purchase order.');
+        if (expected.toString().length > 14) throw new ApiError(400, 'Expected quantity exceeds GRN precision.');
+        prepared.push({ ...line, expected: expected.toString(), base:converted.base,
+          factor:converted.factor, short_delivery_note:shortNote });
       }
-      await client.query('DELETE FROM public.goods_receipt_lines WHERE receipt_id=$1', [rid]);
-      for (const [i, line] of prepared.entries()) {
-        await client.query(
-          `INSERT INTO public.goods_receipt_lines (
-             receipt_id, line_number, product_id, expected_packs, received_packs,
-             units_per_pack, unit_cost, short_delivery_note, selected_pack_id,
-             pack_factor_snapshot, pack_quantity_snapshot, loose_quantity_snapshot
-           ) VALUES ($1,$2,$3,$4::numeric,$5::numeric,1,$6,$7,$8,$9::numeric,$10::numeric,$11::numeric)`,
-          [rid, i + 1, line.product_id, line.expected_base_quantity, line.base,
-           line.unit_cost, line.short_delivery_note, line.quantity.pack_id,
-           line.factor, line.quantity.pack_quantity, line.quantity.loose_quantity]
-        );
+      if (po && new Set(prepared.map(l => l.purchase_order_line_id)).size !== prepared.length) {
+        throw new ApiError(400, 'A purchase-order line can appear only once per GRN.');
       }
-      return detail(client, rid);
+      await client.query('DELETE FROM public.goods_receipt_lines WHERE receipt_id=$1',[rid]);
+      for (const [i,line] of prepared.entries()) {
+        await client.query(`INSERT INTO public.goods_receipt_lines
+          (receipt_id,line_number,product_id,expected_packs,received_packs,units_per_pack,
+           unit_cost,short_delivery_note,selected_pack_id,pack_factor_snapshot,
+           pack_quantity_snapshot,loose_quantity_snapshot,purchase_order_line_id,
+           po_overreceipt_confirmed,po_overreceipt_note)
+          VALUES($1,$2,$3,$4::numeric,$5::numeric,1,$6,$7,$8,$9::numeric,$10::numeric,$11::numeric,$12,$13,$14)`,
+          [rid,i+1,line.product_id,line.expected,line.base,line.unit_cost,line.short_delivery_note,
+            line.quantity.pack_id,line.factor,line.quantity.pack_quantity,line.quantity.loose_quantity,
+            line.purchase_order_line_id,line.po_overreceipt_confirmed,line.po_overreceipt_note]);
+      }
+      return detail(client,rid);
     });
     res.json(result);
   } catch (e) {
@@ -308,22 +446,29 @@ export async function postReceipt(
     const user = who(req);
 
     const result = await withTransaction(async client => {
+      // Serialize all receipts against a PO and close-short on the PO row.
+      // Read the immutable nullable link, lock PO first, then lock GRN.
+      const linkResult = await client.query<{purchase_order_id:string|null}>(
+        'SELECT purchase_order_id FROM public.goods_receipts WHERE receipt_id=$1',[rid]);
+      if (!linkResult.rows[0]) throw new ApiError(404, 'GRN not found.');
+      const po = linkResult.rows[0].purchase_order_id
+        ? await lockPo(client,linkResult.rows[0].purchase_order_id) : null;
+      if (po) receivingAllowed(po);
       const receiptResult = await client.query(
-        `SELECT *
-         FROM public.goods_receipts
-         WHERE receipt_id = $1
-         FOR UPDATE`,
-        [rid]
-      );
+        `SELECT * FROM public.goods_receipts WHERE receipt_id = $1 FOR UPDATE`, [rid]);
 
       const receipt = receiptResult.rows[0];
       if (!receipt) {
         throw new ApiError(404, 'GRN not found.');
       }
+      if (receipt.purchase_order_id !== (po?.purchase_order_id ?? null)) throw new ApiError(409, 'GRN link changed; retry posting.');
       if (receipt.status !== 'draft') {
         throw new ApiError(409, 'GRN already posted.');
       }
 
+      if (po && (po.supplier_id !== receipt.supplier_id || po.location_id !== receipt.location_id)) {
+        throw new ApiError(409, 'GRN supplier or destination differs from purchase order.');
+      }
       await active(client, 'suppliers', 'supplier_id', receipt.supplier_id);
       await active(client, 'locations', 'location_id', receipt.location_id);
 
@@ -336,9 +481,13 @@ export async function postReceipt(
         has_stock: boolean;
         base_units: string;
         is_whole: boolean;
+        purchase_order_line_id: string | null;
+        po_overreceipt_confirmed: boolean;
+        po_overreceipt_note: string | null;
       }>(
         `SELECT
            product_id,
+           purchase_order_line_id,po_overreceipt_confirmed,po_overreceipt_note,
            short_delivery_note,
            received_packs < expected_packs AS is_short,
            received_packs * units_per_pack > 0 AS has_stock,
@@ -353,6 +502,36 @@ export async function postReceipt(
 
       if (linesResult.rows.length === 0) {
         throw new ApiError(400, 'Add at least one line before posting.');
+      }
+
+      if (po) {
+        const ordered = new Map((await orderedLines(client,po.purchase_order_id))
+          .map(l => [l.purchase_order_line_id,l]));
+        const seen = new Set<string>();
+        for (const line of linesResult.rows) {
+          const lineId = line.purchase_order_line_id;
+          const pol = lineId ? ordered.get(lineId) : null;
+          if (!pol || pol.product_id !== line.product_id || seen.has(lineId!)) {
+            throw new ApiError(409, 'GRN line is missing or mismatches its purchase-order line.');
+          }
+          seen.add(lineId!);
+          if (!line.is_whole) throw new ApiError(409, 'PO-linked GRN quantities must be whole numbers.');
+          const received = databaseWholeBigInt(
+            line.base_units,
+            'GRN received quantity'
+          );
+
+          const outstanding =databaseWholeBigInt(
+            pol.outstanding_base_quantity,
+            'PO outstanding quantity'
+          )
+          if (received > outstanding && (!line.po_overreceipt_confirmed || !line.po_overreceipt_note?.trim())) {
+            throw new ApiError(409,
+              `Overreceipt on product ${line.product_id}: ${received.toString()} received, ${outstanding.toString()} outstanding. Confirm the excess and provide a note before posting.`);
+          }
+        }
+      } else if (linesResult.rows.some(l => l.purchase_order_line_id || l.po_overreceipt_confirmed)) {
+        throw new ApiError(409, 'Stand-alone GRNs cannot post purchase-order line links.');
       }
 
       const reasonResult = await client.query<{ reason_code_id: string }>(
@@ -427,11 +606,14 @@ export async function postReceipt(
          WHERE receipt_id = $1`,
         [rid, user]
       );
+      const purchaseOrderStatus = po ? await setPoStatusAfterPost(client,po,user,rid) : null;
 
       return {
         receipt_id: rid,
         receipt_no: receipt.receipt_no,
         status: 'posted',
+        purchase_order_id: po?.purchase_order_id ?? null,
+        purchase_order_status: purchaseOrderStatus,
         movements
       };
     });

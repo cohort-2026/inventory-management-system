@@ -641,7 +641,7 @@ export default function ProductList() {
               id="product-search"
               className="field-input"
               type="search"
-              placeholder="Search by name, SKU or barcode..."
+              placeholder="Search by name or SKU..."
               value={search}
               onChange={(event) => {
                 setSearch(event.target.value);

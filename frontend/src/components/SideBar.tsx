@@ -13,6 +13,7 @@ import {
   ClipboardList,
   RefreshCw,
   Tags,
+  ShoppingCart,
 } from "lucide-react";
 
 const API_BASE_URL = `${
@@ -34,9 +35,10 @@ const NAV_ITEMS = [
   { label: "Movement History", path: "/movements", icon: ArrowLeftRight },
   { label: "Suppliers", path: "/suppliers", icon: Truck },
   { label: "Receiving", path: "/receiving", icon: ClipboardList },
-  { label: "Settings", path: "/settings", icon: Settings },
+  { label: "Purchase Orders", path: "/purchase-orders", icon: ShoppingCart },
   { label: "Incoming Transfers", path: "/incoming-transfers", icon: ArrowLeftRight },
   { label: "Shelf Labels", path: "/shelf-labels", icon: Tags },
+  { label: "Settings", path: "/settings", icon: Settings },
 ];
 
 export default function Sidebar() {

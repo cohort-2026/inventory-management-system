@@ -597,6 +597,36 @@ export default function Dashboard() {
               </Link>
             </div>
 
+            <div style={{ marginTop: "var(--space-4)" }}>
+              <ManagerCountReviewQueue />
+              {/* <Card title="Stock Counts Awaiting Review">
+                {!loading && summary && (
+                  <>
+                    <p>
+                      <strong>
+                        {formatQuantity(summary.counts_to_review)}
+                      </strong>{" "}
+                      count(s) are ready for review.
+                    </p>
+
+                    <p>
+                      {formatQuantity(summary.pending_counts)}{" "}
+                      count(s) are currently open.
+                    </p>
+
+                    {canManageStock && (
+                      <Link
+                        to="/inventory_count"
+                        className="btn btn-secondary"
+                      >
+                        Review stock counts
+                      </Link>
+                    )}
+                  </>
+                )}
+              </Card> */}
+            </div>
+
             <Card title="Needs Attention">
               {!loading &&
                 summary &&
@@ -692,36 +722,6 @@ export default function Dashboard() {
                   </>
                 )}
             </Card>
-
-            <div style={{ marginTop: "var(--space-4)" }}>
-              <ManagerCountReviewQueue />
-              {/* <Card title="Stock Counts Awaiting Review">
-                {!loading && summary && (
-                  <>
-                    <p>
-                      <strong>
-                        {formatQuantity(summary.counts_to_review)}
-                      </strong>{" "}
-                      count(s) are ready for review.
-                    </p>
-
-                    <p>
-                      {formatQuantity(summary.pending_counts)}{" "}
-                      count(s) are currently open.
-                    </p>
-
-                    {canManageStock && (
-                      <Link
-                        to="/inventory_count"
-                        className="btn btn-secondary"
-                      >
-                        Review stock counts
-                      </Link>
-                    )}
-                  </>
-                )}
-              </Card> */}
-            </div>
 
             <div style={{ marginTop: "var(--space-4)" }}>
               <Card title="Recent Stock Movements">

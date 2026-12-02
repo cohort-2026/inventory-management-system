@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import AppLayout from "../components/AppLayout";
 import PageHeader from "../components/PageHeader";
 import { useAuth } from "../utils/AuthContext";
-import "./Locations.css";
 
 type Location = {
   location_id: string;
@@ -242,7 +241,7 @@ export default function Locations() {
         <div className="locations-layout">
           {canCreateLocation && (
             <section
-              className="locations-panel"
+              className="locations-panel card"
               aria-labelledby="create-location-title"
             >
               <h2 id="create-location-title">Create a location</h2>
@@ -293,7 +292,7 @@ export default function Locations() {
                   </label>
 
                   <textarea
-                    className="field-input"
+                    className="field-textarea"
                     id="location-description"
                     name="description"
                     value={description}
@@ -330,7 +329,7 @@ export default function Locations() {
                   </label>
 
                   <select
-                    className="field-input"
+                    className="field-select"
                     id="location-status"
                     name="status"
                     value={status}
@@ -347,7 +346,7 @@ export default function Locations() {
                 </div>
 
                 {formError && (
-                  <p className="locations-error" role="alert">
+                  <p className="locations-error field-error" role="alert">
                     {formError}
                   </p>
                 )}
@@ -370,7 +369,7 @@ export default function Locations() {
           )}
 
           <section
-            className="locations-panel"
+            className="locations-panel card"
             aria-labelledby="all-locations-title"
           >
             <div className="locations-list-heading">
@@ -389,7 +388,7 @@ export default function Locations() {
               </p>
             ) : loadError ? (
               <div className="locations-state">
-                <p className="locations-error" role="alert">
+                <p className="locations-error field-error" role="alert">
                   {loadError}
                 </p>
 
@@ -406,8 +405,8 @@ export default function Locations() {
                 No locations have been created yet.
               </p>
             ) : (
-              <div className="locations-table-wrap">
-                <table className="locations-table">
+              <div className="locations-table-wrap table-wrap">
+                <table className="locations-table data-table">
                   <thead>
                     <tr>
                       <th scope="col">Code</th>

@@ -11,6 +11,42 @@ const canRead = [
   customRequireRole('Manager', 'Inventory Staff', 'Viewer'),
 ];
 
+// F12-E: Read-only outstanding PO units for one product, grouped by destination.
+// Only issued orders are on-order; draft and terminal orders do not contribute.
+router.get('/on-order', ...canRead, async (req, res) => {
+  const productId = req.query.product_id;
+  if (typeof productId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
+    return res.status(400).json({ error: 'Valid product_id required.' });
+  }
+  try {
+    const product = await dbPool.query('SELECT product_id FROM public.products WHERE product_id = $1', [productId]);
+    if (product.rowCount === 0) return res.status(404).json({ error: 'Product not found.' });
+    const result = await dbPool.query(`
+      WITH received AS (
+        SELECT grl.purchase_order_line_id,
+               SUM(grl.received_packs * grl.units_per_pack)::numeric AS received_base
+        FROM public.goods_receipt_lines grl
+        JOIN public.goods_receipts gr ON gr.receipt_id = grl.receipt_id
+        WHERE gr.status = 'posted' AND grl.purchase_order_line_id IS NOT NULL
+        GROUP BY grl.purchase_order_line_id
+      )
+      SELECT po.location_id, l.name AS location_name,
+             SUM(GREATEST(pol.ordered_base_quantity - COALESCE(r.received_base, 0), 0))::numeric AS on_order
+      FROM public.purchase_order_lines pol
+      JOIN public.purchase_orders po ON po.purchase_order_id = pol.purchase_order_id
+      JOIN public.locations l ON l.location_id = po.location_id
+      LEFT JOIN received r ON r.purchase_order_line_id = pol.purchase_order_line_id
+      WHERE pol.product_id = $1 AND po.status IN ('SENT','PARTIAL')
+      GROUP BY po.location_id, l.name
+      HAVING SUM(GREATEST(pol.ordered_base_quantity - COALESCE(r.received_base, 0), 0)) > 0
+      ORDER BY l.name`, [productId]);
+    return res.json({ product_id: productId, locations: result.rows });
+  } catch (error) {
+    console.error('Failed to load on-order stock:', error);
+    return res.status(500).json({ error: 'Failed to load on-order stock.' });
+  }
+});
+
 // GET /api/reorder
 // Optional query parameter: ?location_id=<UUID>
 router.get('/', ...canRead, async (req, res) => {
@@ -36,6 +72,23 @@ router.get('/', ...canRead, async (req, res) => {
          FROM inventory
          GROUP BY product_id, location_id
        ),
+       received AS (
+         SELECT grl.purchase_order_line_id,
+                SUM(grl.received_packs * grl.units_per_pack)::numeric AS received_base
+         FROM public.goods_receipt_lines grl
+         JOIN public.goods_receipts gr ON gr.receipt_id = grl.receipt_id
+         WHERE gr.status = 'posted' AND grl.purchase_order_line_id IS NOT NULL
+         GROUP BY grl.purchase_order_line_id
+       ),
+       on_order AS (
+         SELECT pol.product_id, po.location_id,
+                SUM(GREATEST(pol.ordered_base_quantity - COALESCE(r.received_base, 0), 0))::numeric AS on_order
+         FROM public.purchase_order_lines pol
+         JOIN public.purchase_orders po ON po.purchase_order_id = pol.purchase_order_id
+         LEFT JOIN received r ON r.purchase_order_line_id = pol.purchase_order_line_id
+         WHERE po.status IN ('SENT', 'PARTIAL')
+         GROUP BY pol.product_id, po.location_id
+       ),
        levels AS (
          SELECT
            p.product_id,
@@ -45,7 +98,8 @@ router.get('/', ...canRead, async (req, res) => {
            l.name AS location_name,
            COALESCE(rr.min_quantity, p.reorder_level, 0)::numeric AS min_quantity,
            COALESCE(rr.max_quantity, p.reorder_level, 0)::numeric AS max_quantity,
-           COALESCE(s.on_hand, 0)::numeric AS on_hand
+           COALESCE(s.on_hand, 0)::numeric AS on_hand,
+           COALESCE(oo.on_order, 0)::numeric AS on_order
          FROM products p
          CROSS JOIN locations l
          LEFT JOIN reorder_rules rr
@@ -54,6 +108,8 @@ router.get('/', ...canRead, async (req, res) => {
          LEFT JOIN stock s
            ON s.product_id = p.product_id
            AND s.location_id = l.location_id
+         LEFT JOIN on_order oo
+           ON oo.product_id = p.product_id AND oo.location_id = l.location_id
          WHERE l.status = 'active'
        )
        SELECT
@@ -63,9 +119,10 @@ router.get('/', ...canRead, async (req, res) => {
          target.location_id,
          target.location_name,
          target.on_hand,
+         target.on_order,
          target.min_quantity,
          target.max_quantity,
-         (target.max_quantity - target.on_hand)::numeric
+         GREATEST(CEIL(target.max_quantity - target.on_hand - target.on_order), 0)::numeric
            AS recommended_quantity,
          source.location_id AS source_location_id,
          source.location_name AS source_location_name,
@@ -88,8 +145,9 @@ router.get('/', ...canRead, async (req, res) => {
          WHERE candidate.product_id = target.product_id
            AND candidate.location_id <> target.location_id
            AND candidate.on_hand > candidate.min_quantity
+           AND (target.max_quantity - target.on_hand - target.on_order) > 0
            AND (candidate.on_hand - candidate.min_quantity)
-                >= (target.max_quantity - target.on_hand)
+                >= GREATEST(CEIL(target.max_quantity - target.on_hand - target.on_order), 0)
          ORDER BY
            (candidate.on_hand - candidate.min_quantity) DESC
          LIMIT 1
