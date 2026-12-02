@@ -3946,3 +3946,37 @@
 .f10-grn-line__fields { display: grid; grid-template-columns: minmax(200px, 2fr) repeat(2, minmax(160px, 1fr)); gap: 14px; }
 .f10-grn-line .field, .f10-grn-line .f10-qty-input { min-width: 0; }
 @media (max-width: 780px) { .f10-grn-line__fields { grid-template-columns: 1fr; } .f10-grn-line { padding: 14px; } }
+
+
+/* ============================================================
+   F12-D Purchase orders — Enterprise Blue (scoped styles)
+   Append to App.css; do not replace existing application styles.
+   ============================================================ */
+.po-workspace{display:grid;gap:18px;min-width:0;max-width:1520px;margin:0 auto;color:var(--color-text)}
+.po-panel,.po-header{background:var(--color-surface);border:1px solid var(--color-border);border-radius:12px;box-shadow:0 2px 8px rgb(25 59 101 / 4%);min-width:0}
+.po-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:24px;border-top:3px solid #3976b9}
+.po-header h1{font-size:clamp(23px,2.6vw,32px);letter-spacing:-.03em;margin:5px 0}.po-header p{font-size:13px;color:var(--color-text-muted)}
+.po-header-actions,.po-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.po-header-actions{justify-content:flex-end}
+.po-eyebrow{font-size:10px!important;color:#3976b9!important;font-weight:750;letter-spacing:.12em}.po-panel-header{display:flex;align-items:center;gap:10px;padding:18px 21px;background:#f8fbff;border-bottom:1px solid var(--color-border);flex-wrap:wrap}
+.po-panel-header svg{color:#3b76b5}.po-panel-header h2{font-size:16px}.po-muted{font-size:12px;color:var(--color-text-muted)}.po-panel-header .po-muted{margin-left:auto}
+.po-create-grid{padding:20px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:14px}.po-create-grid .field,.po-edit-lines .field{margin:0}.po-create-grid>button{min-height:40px}
+.po-filters{padding:16px 20px}.po-filters .field{width:min(100%,240px);margin:0}.po-table-scroll{width:100%;overflow-x:auto}.po-table-scroll table{min-width:800px}.po-table-scroll th,.po-table-scroll td{padding:14px;vertical-align:middle}
+.po-link{font-weight:700;color:var(--color-primary)}.po-state{padding:28px 22px;display:grid;gap:12px;color:var(--color-text-muted);font-size:13px}.po-state strong{color:var(--color-text)}.po-pagination{display:flex;align-items:center;justify-content:flex-end;gap:14px;padding:15px 20px;font-size:12px;color:var(--color-text-muted)}
+.po-status{display:inline-flex;padding:6px 10px;border-radius:999px;font-size:11px;font-weight:750;background:#edf2f8;color:#526477;white-space:nowrap}
+.po-status--draft{background:#eef2f7;color:#50637e}.po-status--sent{background:#eaf1fd;color:#275d9b}.po-status--partial{background:#fff1d9;color:#95631d}.po-status--received{background:#e5f6ed;color:#1e774e}.po-status--closed{background:#edf1f5;color:#526477}.po-status--cancelled{background:#ffe9eb;color:#a73243}
+.po-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:20px;gap:20px}.po-summary>div{display:grid;gap:5px;min-width:0}.po-summary span{font-size:11px;font-weight:650;color:var(--color-text-muted)}.po-summary strong{font-size:13px;overflow-wrap:anywhere}
+.po-warning{padding:13px 16px;border:1px solid #f0d8a4;background:#fff8eb;color:#8f6319;display:flex;align-items:flex-start;gap:10px;font-size:12px;border-radius:10px}.po-error,.po-success{padding:14px 16px;border-radius:9px;font-size:13px}.po-error{background:#fff0f0;color:#ad3039;border:1px solid #efc9cf}.po-success{background:#e9f8ef;color:#23764b;border:1px solid #c6e4d1}
+.po-edit-lines{padding:20px;display:grid;gap:16px}.po-line-edit{display:grid;gap:13px;border:1px solid var(--color-border);padding:18px;border-radius:10px;background:#fcfdff}.po-line-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.po-line-edit>.field{max-width:580px}.po-line-edit>.f10-qty-input{max-width:760px}.po-small{display:block;color:var(--color-text-muted);font-size:11px;margin-top:3px}.po-panel>.po-actions{padding:18px 21px}.po-reason{flex:1 1 260px;min-width:200px}.po-reason .field-input{width:100%}
+.po-overreceipt{display:grid;gap:10px;padding:14px;border:1px solid #e7d2a0;background:#fffaf0;border-radius:9px;margin-top:14px}.po-checkbox{display:flex;align-items:flex-start;gap:9px;font-size:12px;line-height:1.5}.po-checkbox input{margin-top:3px;accent-color:#2463b4}
+@media(max-width:900px){.po-create-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.po-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.po-create-grid,.po-summary{grid-template-columns:1fr}.po-create-grid{padding:15px}.po-header,.po-edit-lines{padding:16px}.po-header-actions{justify-content:flex-start}.po-actions .btn{flex:1 1 100%}.po-panel-header{padding:15px}.po-pagination{justify-content:space-between}}
+@media print{.app-sidebar,.app-topbar,.po-no-print,.po-workspace .btn{display:none!important}.app-content{padding:0!important}.po-workspace{display:block;max-width:none}.po-panel,.po-header{box-shadow:none;break-inside:avoid;margin-bottom:14px}.po-table-scroll{overflow:visible}.po-table-scroll table{min-width:0;font-size:10px}.po-table-scroll td,.po-table-scroll th{padding:6px}.po-panel-header{background:#fff}}
+
+/* F12-E: Product on-order panel (scoped). Append to frontend/src/App.css. */
+.pd-page .f12-on-order { margin-bottom: 16px; }
+.pd-page .f12-on-order .pd-table-scroll { max-width: 100%; }
+.pd-page .f12-on-order .pd-feedback { margin: 14px; }
+@media (max-width: 600px) {
+  .pd-page .f12-on-order .pd-panel-header { align-items: flex-start; }
+  .pd-page .f12-on-order .pd-table { min-width: 340px; }
+}
