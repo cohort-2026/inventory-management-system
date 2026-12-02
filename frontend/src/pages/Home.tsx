@@ -1,7 +1,6 @@
 
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import "./Home.css";
 
 type BackendStatus = "checking" | "online" | "offline";
 
@@ -105,7 +104,7 @@ export default function Home() {
   };
 
   return (
-    <main className="landing-page">
+    <main className="landing-page" id="top">
       {/* Navigation */}
       <header className="landing-header">
         <Link to="/" className="landing-brand" aria-label="Inventory management system home">
@@ -373,7 +372,7 @@ export default function Home() {
 
         <span>Inventory Management System</span>
 
-        <a href="#top" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>
+        <a href="#top">
           Back to top ↑
         </a>
 

@@ -37,6 +37,8 @@ import ReceivingDetail from "./pages/ReceivingDetail";
 import Reorder from "./pages/Reorder";
 import IncomingTransfers from "./pages/IncomingTransfers";
 import ShelfLabels from "./pages/ShelfLabels";
+import PurchaseOrders from "./pages/PurchaseOrders";
+import PurchaseOrderDetail from "./pages/PurchaseOrderDetail";
 
 function LegacyInventoryRedirect() {
   const location = useLocation();
@@ -314,6 +316,8 @@ function App() {
             }
           />
 
+          <Route path="/purchase-orders" element={<ProtectedRoute><PurchaseOrders /></ProtectedRoute>} />
+          <Route path="/purchase-orders/:id" element={<ProtectedRoute><PurchaseOrderDetail /></ProtectedRoute>} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>

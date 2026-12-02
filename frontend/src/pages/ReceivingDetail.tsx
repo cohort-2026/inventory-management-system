@@ -17,15 +17,27 @@ import {
   type Product,
   type EditableLine
 } from '../services/receivingApi';
+import { getPO, type PODetail } from '../services/purchaseOrdersApi';
 
 const WHOLE = /^(?:0|[1-9][0-9]*)$/;
 const COST = /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,4})?$/;
+// PostgreSQL NUMERIC may render whole quantities with trailing .0000.
+const wholeDisplay = (value: string): string => /^\d+\.0+$/.test(value) ? value.split('.')[0] : value;
 
-type DraftLine = Omit<EditableLine, 'quantity'> & { quantity: QtyInputValue };
+type DraftLine = Omit<
+  EditableLine,
+  'quantity' | 'expected_base_quantity'
+> & {
+  expected_base_quantity: string;
+  quantity: QtyInputValue;
+};
 
 function newLine(): DraftLine {
   return {
     product_id: '',
+    purchase_order_line_id: null,
+    po_overreceipt_confirmed: false,
+    po_overreceipt_note: '',
     expected_base_quantity: '0',
     quantity: emptyQtyInputValue(),
     unit_cost: '',
@@ -35,7 +47,7 @@ function newLine(): DraftLine {
 
 function asDraft(line: ReceiptLine): DraftLine {
   const hasSnapshot = line.pack_factor_snapshot != null;
-  const savedBase = line.base_units;
+  const savedBase = wholeDisplay(line.base_units);
   // Older receipts remain readable. Their stored conversion is not rewritten
   // until someone explicitly saves a draft using the new integer-only UI.
   const quantity: QtyInputValue = hasSnapshot
@@ -58,7 +70,10 @@ function asDraft(line: ReceiptLine): DraftLine {
     : multiplyLegacyDecimal(line.expected_packs, line.units_per_pack);
   return {
     product_id: line.product_id,
-    expected_base_quantity: expected,
+    purchase_order_line_id: line.purchase_order_line_id ?? null,
+    po_overreceipt_confirmed: line.po_overreceipt_confirmed ?? false,
+    po_overreceipt_note: line.po_overreceipt_note ?? '',
+    expected_base_quantity: wholeDisplay(expected),
     quantity,
     unit_cost: line.unit_cost ?? '',
     short_delivery_note: line.short_delivery_note ?? ''
@@ -90,6 +105,7 @@ export default function ReceivingDetail() {
   const { user } = useAuth();
   const canWrite = user?.roleName === 'Manager' || user?.roleName === 'Inventory Staff';
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [purchaseOrder, setPurchaseOrder] = useState<PODetail | null>(null);
   const [stored, setStored] = useState<ReceiptLine[]>([]);
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -106,7 +122,21 @@ export default function ReceivingDetail() {
       const [result, productsResult] = await Promise.all([getReceipt(id), listProducts()]);
       setReceipt(result.receipt);
       setStored(result.lines);
-      setLines(result.lines.map(asDraft));
+      if (result.receipt.purchase_order_id) {
+        const order = await getPO(result.receipt.purchase_order_id);
+        setPurchaseOrder(order);
+        if (result.receipt.status === 'draft' && result.lines.length === 0) {
+          setLines(order.lines.filter(l => BigInt(l.outstanding_base_quantity) > 0n).map(l => ({
+            product_id: l.product_id,
+            purchase_order_line_id: l.purchase_order_line_id,
+            po_overreceipt_confirmed: false,
+            po_overreceipt_note: '',
+            expected_base_quantity: l.outstanding_base_quantity,
+            quantity: {packId: null,packQuantity: l.outstanding_base_quantity,looseQuantity:'0',baseQuantity:l.outstanding_base_quantity,valid:true},
+            unit_cost: l.unit_price_zar ?? '',short_delivery_note:''
+          })));
+        } else setLines(result.lines.map(asDraft));
+      } else { setPurchaseOrder(null);setLines(result.lines.map(asDraft)); }
       setProducts(productsResult);
       setError('');
     } catch (cause) {
@@ -130,7 +160,8 @@ export default function ReceivingDetail() {
       || !line.quantity.valid || received === null
       || !WHOLE.test(received) || received.length > 14
       || (line.unit_cost !== '' && !COST.test(line.unit_cost))
-      || (countIsShort(received, line.expected_base_quantity) && !line.short_delivery_note.trim());
+      || (!receipt?.purchase_order_id && countIsShort(received, line.expected_base_quantity) && !line.short_delivery_note.trim())
+      || (line.po_overreceipt_confirmed === true && !line.po_overreceipt_note?.trim());
   });
 
   function edit(index: number, patch: Partial<DraftLine>) {
@@ -147,7 +178,8 @@ export default function ReceivingDetail() {
     try {
       await saveLines(id, lines.map(line => ({
         product_id: line.product_id,
-        expected_base_quantity: line.expected_base_quantity,
+        ...(receipt?.purchase_order_id ? {purchase_order_line_id:line.purchase_order_line_id,po_overreceipt_confirmed:line.po_overreceipt_confirmed??false,po_overreceipt_note:line.po_overreceipt_note??null} : {}),
+        ...(!receipt?.purchase_order_id ? {expected_base_quantity:line.expected_base_quantity} : {}),
         quantity: {
           pack_id: line.quantity.packId,
           pack_quantity: line.quantity.packQuantity,
@@ -188,7 +220,7 @@ export default function ReceivingDetail() {
         title={receipt?.receipt_no ?? 'Goods-received note'}
         subtitle="Supplier delivery, whole-number quantities and stock movement references."
       />
-      <p className="receiving-back-link"><Link to="/receiving">← Back to receiving</Link></p>
+      <p className="receiving-back-link"><Link to={receipt?.purchase_order_id ? `/purchase-orders/${receipt.purchase_order_id}` : "/receiving"}>← {receipt?.purchase_order_id ? "Back to purchase order" : "Back to receiving"}</Link></p>
       {loading ? (
         <p role="status">Loading GRN…</p>
       ) : error ? (
@@ -217,7 +249,7 @@ export default function ReceivingDetail() {
             <div className="receiving-lines-heading">
               <div>
                 <h2>Received products</h2>
-                <p>Enter expected base units, then received packs and optional loose base units. All new quantities must be whole numbers. Short deliveries require explanations.</p>
+                <p>{receipt.purchase_order_id ? "Quantities are prefilled from the PO outstanding balance. Edit the physical quantity received and save before posting. Any excess requires explicit confirmation and a reason." : "Enter expected base units, then received packs and optional loose base units. All new quantities must be whole numbers. Short deliveries require explanations."}</p>
               </div>
             </div>
             {receipt.status === 'draft' ? (
@@ -236,7 +268,9 @@ export default function ReceivingDetail() {
                       <div className="f10-grn-line__fields">
                         <div className="field">
                           <label className="field-label" htmlFor={`f10-grn-product-${index}`}>Product</label>
-                          {editable ? (
+                          {receipt.purchase_order_id ? (
+                            <strong>{product?.name ?? line.product_id} ({product?.sku ?? ''})</strong>
+                          ) : editable ? (
                             <select id={`f10-grn-product-${index}`} className="field-select" value={line.product_id} disabled={busy} onChange={event => edit(index, { product_id: event.target.value, quantity: emptyQtyInputValue() })}>
                               <option value="">Select product</option>
                               {products.map(item => <option key={item.product_id} value={item.product_id}>{item.name} ({item.sku})</option>)}
@@ -245,7 +279,7 @@ export default function ReceivingDetail() {
                         </div>
                         <div className="field">
                           <label className="field-label" htmlFor={`f10-grn-expected-${index}`}>Expected base units</label>
-                          <input id={`f10-grn-expected-${index}`} className="field-input" inputMode="numeric" value={line.expected_base_quantity} disabled={!editable || busy} onChange={event => edit(index, { expected_base_quantity: event.target.value })} aria-invalid={!WHOLE.test(line.expected_base_quantity)} />
+                          <input id={`f10-grn-expected-${index}`} className="field-input" inputMode="numeric" value={line.expected_base_quantity} disabled={!editable || busy || Boolean(receipt.purchase_order_id)} onChange={event => edit(index, { expected_base_quantity: event.target.value })} aria-invalid={!WHOLE.test(line.expected_base_quantity)} />
                         </div>
                         <div className="field">
                           <label className="field-label" htmlFor={`f10-grn-cost-${index}`}>Unit cost (optional)</label>
@@ -263,8 +297,13 @@ export default function ReceivingDetail() {
                       />
                       <div className="field">
                         <label className="field-label" htmlFor={`f10-grn-note-${index}`}>Short-delivery explanation {shortDelivery ? '*' : '(optional)'}</label>
-                        <input id={`f10-grn-note-${index}`} className="field-input" maxLength={2000} required={shortDelivery} value={line.short_delivery_note} disabled={!editable || busy} onChange={event => edit(index, { short_delivery_note: event.target.value })} />
+                        <input id={`f10-grn-note-${index}`} className="field-input" maxLength={2000} required={shortDelivery && !receipt.purchase_order_id} value={line.short_delivery_note} disabled={!editable || busy} onChange={event => edit(index, { short_delivery_note: event.target.value })} />
                       </div>
+                      {receipt.purchase_order_id && <div className="po-overreceipt">
+                        <label className="po-checkbox"><input type="checkbox" checked={line.po_overreceipt_confirmed??false} disabled={!editable||busy} onChange={e=>edit(index,{po_overreceipt_confirmed:e.target.checked})}/> Explicitly confirm acceptance of excess delivery if quantity exceeds the PO outstanding balance</label>
+                        {line.po_overreceipt_confirmed&&<label className="field"><span className="field-label">Overreceipt explanation (required)</span><textarea className="field-textarea" maxLength={2000} required value={line.po_overreceipt_note??''} disabled={!editable||busy} onChange={e=>edit(index,{po_overreceipt_note:e.target.value})}/></label>}
+                        <p className="field-hint">Outstanding on this PO line: {purchaseOrder?.lines.find(l=>l.purchase_order_line_id===line.purchase_order_line_id)?.outstanding_base_quantity??line.expected_base_quantity} base units. The server checks again when posting.</p>
+                      </div>}
                     </section>
                   );
                 })}
@@ -292,7 +331,7 @@ export default function ReceivingDetail() {
           </section>
           {editable && (
             <div className="page-actions receiving-detail-actions">
-              <button className="btn btn-secondary" type="button" disabled={busy} onClick={() => setLines(current => [...current, newLine()])}>Add line</button>
+              <button className="btn btn-secondary" type="button" disabled={busy || Boolean(receipt.purchase_order_id)} onClick={() => setLines(current => [...current, newLine()])}>Add line</button>
               <button className="btn btn-secondary" type="button" disabled={busy || lines.length === 0 || !dirty || invalid} onClick={() => void save()}>{busy ? 'Working…' : 'Save draft lines'}</button>
               <button className="btn btn-primary" type="button" disabled={busy || dirty || stored.length === 0 || stored.every(line => /^0(?:\.0+)?$/.test(line.base_units))} onClick={() => void post()}>Review and Post GRN</button>
             </div>
