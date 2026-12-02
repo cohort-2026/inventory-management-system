@@ -259,45 +259,6 @@ export default function InventoryOverview() {
           }
         />
 
-        {/* Manager-only warehouse quick-selection tabs */}
-        {isManager && (
-          <section
-            className="f04-location-tabs"
-            aria-label="Warehouse selection"
-          >
-            <button
-              type="button"
-              className={
-                location === ''
-                  ? 'btn btn-primary'
-                  : 'btn btn-secondary'
-              }
-              aria-pressed={location === ''}
-              onClick={() => handleLocationChange('')}
-            >
-              All Warehouses
-            </button>
-
-            {locations.map((item) => (
-              <button
-                key={item.location_id}
-                type="button"
-                className={
-                  location === item.location_id
-                    ? 'btn btn-primary'
-                    : 'btn btn-secondary'
-                }
-                aria-pressed={location === item.location_id}
-                onClick={() =>
-                  handleLocationChange(item.location_id)
-                }
-              >
-                {item.name}
-              </button>
-            ))}
-          </section>
-        )}
-
         {/* Inventory summary */}
         <div className="f04-summary">
           <button

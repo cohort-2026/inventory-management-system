@@ -20,6 +20,7 @@ import { supplierRouter, receiptRouter } from './routes/receiving';
 import reorderRulesRouter from './routes/reorderRules';
 import reorderRouter from './routes/reorder';
 import productPacksRouter from './routes/productPacks';
+import purchaseOrdersRouter from './routes/purchaseOrders';
 
 const app = express();
 
@@ -78,6 +79,9 @@ app.use('/api/receipts', receiptRouter);
 
 // F10 product packs routes
 app.use('/api/product-packs', productPacksRouter);
+
+// F12 purchasing
+app.use('/api/purchase-orders', purchaseOrdersRouter);
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);

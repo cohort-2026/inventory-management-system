@@ -12,6 +12,7 @@ type ReorderItem = {
   location_id: string;
   location_name: string;
   on_hand: string;
+  on_order: string;
   min_quantity: string;
   max_quantity: string;
   recommended_quantity: string;
@@ -224,6 +225,7 @@ export default function Reorder() {
       "SKU",
       "Location",
       "On hand",
+      "On order",
       "Minimum",
       "Maximum",
       "Recommended quantity",
@@ -238,6 +240,7 @@ export default function Reorder() {
         item.sku,
         item.location_name,
         item.on_hand,
+        item.on_order,
         item.min_quantity,
         item.max_quantity,
         item.recommended_quantity,
@@ -296,6 +299,7 @@ export default function Reorder() {
           `SKU: ${item.sku}`,
           `Location: ${item.location_name}`,
           `On hand: ${formatQuantity(item.on_hand)}`,
+          `On order: ${formatQuantity(item.on_order)}`,
           `Minimum: ${formatQuantity(item.min_quantity)}`,
           `Maximum: ${formatQuantity(item.max_quantity)}`,
           `Recommended quantity: ${formatQuantity(item.recommended_quantity)}`,
@@ -318,6 +322,9 @@ export default function Reorder() {
   }
 
   function sourceDisplay(item: ReorderItem) {
+    if (numberValue(item.recommended_quantity) <= 0) {
+      return <Badge status="ok">Covered by open PO</Badge>;
+    }
     if (!item.source_location_name) {
       return <Badge status="out">Supplier required</Badge>;
     }
@@ -380,7 +387,7 @@ export default function Reorder() {
       <div className="enterprise-inventory">
         <PageHeader
           title="Replenishment"
-          subtitle="Review products below their minimum stock levels and plan replenishment by location."
+          subtitle="Outstanding issued purchase orders reduce additional reorder quantities; physical stock stays separate."
           actions={
             <button
               type="button"
@@ -565,6 +572,7 @@ export default function Reorder() {
                             <th scope="col">Product</th>
                             <th scope="col">SKU</th>
                             <th scope="col">On hand</th>
+                            <th scope="col">On order</th>
                             <th scope="col">Minimum</th>
                             <th scope="col">Maximum</th>
                             <th scope="col">Recommended</th>
@@ -603,6 +611,7 @@ export default function Reorder() {
 
                               <td>{item.sku}</td>
                               <td>{formatQuantity(item.on_hand)}</td>
+                              <td>{formatQuantity(item.on_order)}</td>
                               <td>{formatQuantity(item.min_quantity)}</td>
                               <td>{formatQuantity(item.max_quantity)}</td>
 
@@ -612,6 +621,9 @@ export default function Reorder() {
                                     item.recommended_quantity,
                                   )}
                                 </strong>
+                                {numberValue(item.recommended_quantity) === 0 && numberValue(item.on_order) > 0 && (
+                                  <div className="text-muted">Covered by open PO</div>
+                                )}
                               </td>
 
                               <td>{sourceDisplay(item)}</td>

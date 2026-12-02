@@ -50,6 +50,12 @@ type ReorderRulesResponse = {
   rules: ReorderRule[];
 };
 
+type OnOrderLocation = {
+  location_id: string;
+  location_name: string;
+  on_order: string;
+};
+
 type ReorderRuleValues = {
   min: string;
   max: string;
@@ -102,8 +108,36 @@ export default function ProductDetails() {
   >({});
   const [reorderRulesLoading, setReorderRulesLoading] = useState(false);
   const [reorderRulesError, setReorderRulesError] = useState("");
+  const [onOrderRows, setOnOrderRows] = useState<OnOrderLocation[]>([]);
+  const [onOrderLoading, setOnOrderLoading] = useState(false);
+  const [onOrderError, setOnOrderError] = useState("");
+  const [onOrderRevision, setOnOrderRevision] = useState(0);
   const [savingRuleLocation, setSavingRuleLocation] = useState("");
   const [reorderRuleMessage, setReorderRuleMessage] = useState("");
+
+  useEffect(() => {
+    if (!id) return;
+    const controller = new AbortController();
+    setOnOrderLoading(true);
+    setOnOrderError("");
+    fetch(`${API_BASE_URL}/reorder/on-order?product_id=${encodeURIComponent(id)}`, {
+      credentials: "include", cache: "no-store", signal: controller.signal,
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error ?? `On-order lookup failed (HTTP ${response.status}).`);
+        if (!Array.isArray(data.locations)) throw new Error("Invalid on-order response.");
+        if (!controller.signal.aborted) setOnOrderRows(data.locations as OnOrderLocation[]);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setOnOrderRows([]);
+          setOnOrderError(error instanceof Error ? error.message : "Unable to load on-order quantities.");
+        }
+      })
+      .finally(() => { if (!controller.signal.aborted) setOnOrderLoading(false); });
+    return () => controller.abort();
+  }, [id, onOrderRevision]);
 
   const isManager = user?.roleName === "Manager";
 
@@ -512,6 +546,7 @@ export default function ProductDetails() {
 
   const product = details?.product;
   const totalOnHand = details ? Number(details.summary.total_on_hand) : 0;
+  const totalOnOrder = onOrderRows.reduce((sum, row) => sum + Number(row.on_order), 0);
   const stockStatus = totalOnHand <= 0 ? "out" : "available";
 
   const inventoryLink = product
@@ -704,6 +739,25 @@ export default function ProductDetails() {
                   In this recent history view
                 </p>
               </div>
+            </section>
+
+            <section className="pd-panel f12-on-order" aria-labelledby="f12-product-on-order">
+              <div className="pd-panel-header pd-panel-header-with-action">
+                <div>
+                  <span className="pd-section-kicker">PURCHASING</span>
+                  <h2 id="f12-product-on-order">On order — {onOrderLoading ? "Loading…" : onOrderError ? "Unavailable" : formatQuantity(totalOnOrder)}</h2>
+                  <p>Outstanding issued purchase orders only. Not included in on-hand inventory.</p>
+                </div>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOnOrderRevision(n => n + 1)} disabled={onOrderLoading}>Refresh</button>
+              </div>
+              {onOrderLoading && <p className="pd-empty" role="status">Loading purchase order quantities…</p>}
+              {onOrderError && <p className="pd-feedback pd-feedback-error" role="alert">{onOrderError}</p>}
+              {!onOrderLoading && !onOrderError && onOrderRows.length === 0 && <p className="pd-empty">No outstanding issued purchase orders for this product.</p>}
+              {!onOrderLoading && !onOrderError && onOrderRows.length > 0 && (
+                <div className="pd-table-scroll"><table className="data-table pd-table"><thead><tr><th>Destination</th><th className="pd-numeric">Outstanding base units</th></tr></thead><tbody>
+                  {onOrderRows.map(row => <tr key={row.location_id}><td>{row.location_name}</td><td className="pd-numeric">{formatQuantity(row.on_order)}</td></tr>)}
+                </tbody></table></div>
+              )}
             </section>
 
             <div className="pd-grid">
