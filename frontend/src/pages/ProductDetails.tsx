@@ -25,6 +25,15 @@ import type {
   ProductDetailResponse,
   ProductRecentMovement,
 } from "../services/api";
+import {
+  createSupplierProduct,
+  deleteSupplierProduct,
+  getProductSuppliers,
+  updateSupplierProduct,
+} from "../services/supplierProductsApi";
+import type { SupplierProduct } from "../services/supplierProductsApi";
+import { listSuppliers } from "../services/receivingApi";
+import type { Supplier } from "../services/receivingApi";
 import { useAuth } from "../utils/AuthContext";
 
 const API_BASE_URL = `${
@@ -87,6 +96,17 @@ function movementLabel(movement: ProductRecentMovement): string {
     : movement.movement_type;
 }
 
+function formatPrice(value: string | number): string {
+  const number = Number(value);
+
+  if (!Number.isFinite(number)) return String(value);
+
+  return number.toLocaleString("en-ZA", {
+    style: "currency",
+    currency: "ZAR",
+  });
+}
+
 export default function ProductDetails() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
@@ -115,34 +135,144 @@ export default function ProductDetails() {
   const [savingRuleLocation, setSavingRuleLocation] = useState("");
   const [reorderRuleMessage, setReorderRuleMessage] = useState("");
 
-  useEffect(() => {
-    if (!id) return;
-    const controller = new AbortController();
-    setOnOrderLoading(true);
-    setOnOrderError("");
-    fetch(`${API_BASE_URL}/reorder/on-order?product_id=${encodeURIComponent(id)}`, {
-      credentials: "include", cache: "no-store", signal: controller.signal,
-    })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error ?? `On-order lookup failed (HTTP ${response.status}).`);
-        if (!Array.isArray(data.locations)) throw new Error("Invalid on-order response.");
-        if (!controller.signal.aborted) setOnOrderRows(data.locations as OnOrderLocation[]);
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          setOnOrderRows([]);
-          setOnOrderError(error instanceof Error ? error.message : "Unable to load on-order quantities.");
-        }
-      })
-      .finally(() => { if (!controller.signal.aborted) setOnOrderLoading(false); });
-    return () => controller.abort();
-  }, [id, onOrderRevision]);
+  // F13 supplier sourcing state
+  const [supplierProducts, setSupplierProducts] = useState<SupplierProduct[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [supplierProductsLoading, setSupplierProductsLoading] = useState(false);
+  const [supplierProductsError, setSupplierProductsError] = useState("");
+  const [supplierProductsMessage, setSupplierProductsMessage] = useState("");
+  const [supplierProductsRevision, setSupplierProductsRevision] = useState(0);
+  const [savingSupplierProduct, setSavingSupplierProduct] = useState("");
+  const [deletingSupplierProduct, setDeletingSupplierProduct] = useState("");
+
+  const [newSupplierId, setNewSupplierId] = useState("");
+  const [newSupplierSku, setNewSupplierSku] = useState("");
+  const [newPackQty, setNewPackQty] = useState("1");
+  const [newLastPrice, setNewLastPrice] = useState("");
+  const [newLeadTime, setNewLeadTime] = useState("");
+  const [newPreferred, setNewPreferred] = useState(false);
 
   const isManager = user?.roleName === "Manager";
 
   const canManageStock =
     isManager || user?.roleName === "Inventory Staff";
+
+  useEffect(() => {
+    if (!id) return;
+
+    const controller = new AbortController();
+
+    setOnOrderLoading(true);
+    setOnOrderError("");
+
+    fetch(
+      `${API_BASE_URL}/reorder/on-order?product_id=${encodeURIComponent(id)}`,
+      {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+      },
+    )
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok) {
+          throw new Error(
+            data.error ??
+              `On-order lookup failed (HTTP ${response.status}).`,
+          );
+        }
+
+        if (!Array.isArray(data.locations)) {
+          throw new Error("Invalid on-order response.");
+        }
+
+        if (!controller.signal.aborted) {
+          setOnOrderRows(data.locations as OnOrderLocation[]);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) {
+          setOnOrderRows([]);
+          setOnOrderError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load on-order quantities.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setOnOrderLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [id, onOrderRevision]);
+
+  // Load supplier mappings and, for Managers, the available supplier list.
+  useEffect(() => {
+    if (!id) {
+      setSupplierProducts([]);
+      setSupplierProductsLoading(false);
+      return;
+    }
+
+    // Keep a definite string for use inside the async function.
+    const productId = id;
+    let cancelled = false;
+
+    async function loadSupplierSourcing(): Promise<void> {
+      setSupplierProductsLoading(true);
+      setSupplierProductsError("");
+
+      try {
+        const mappings = await getProductSuppliers(productId);
+
+        if (!cancelled) {
+          setSupplierProducts(mappings);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSupplierProducts([]);
+          setSupplierProductsError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load supplier sourcing.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setSupplierProductsLoading(false);
+        }
+      }
+
+      if (isManager) {
+        try {
+          const availableSuppliers = await listSuppliers();
+
+          if (!cancelled) {
+            setSuppliers(availableSuppliers);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setSupplierProductsError((current) =>
+              current ||
+              (err instanceof Error
+                ? err.message
+                : "Unable to load suppliers."),
+            );
+          }
+        }
+      }
+    }
+
+    void loadSupplierSourcing();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id, isManager, supplierProductsRevision]);
 
   const loadProduct = useCallback(async () => {
     if (!id) {
@@ -341,12 +471,8 @@ export default function ProductDetails() {
           );
 
           values[location.location_id] = {
-            min: savedRule
-              ? String(savedRule.min_quantity)
-              : fallback,
-            max: savedRule
-              ? String(savedRule.max_quantity)
-              : fallback,
+            min: savedRule ? String(savedRule.min_quantity) : fallback,
+            max: savedRule ? String(savedRule.max_quantity) : fallback,
           };
         }
 
@@ -544,9 +670,252 @@ export default function ProductDetails() {
     }
   }
 
+  // F13 supplier sourcing handlers
+  function handleSupplierMappingChange(
+    mappingId: string,
+    field: "supplier_sku" | "pack_qty" | "last_price" | "lead_time_days",
+    value: string,
+  ): void {
+    setSupplierProducts((current) =>
+      current.map((mapping) =>
+        mapping.supplier_product_id === mappingId
+          ? { ...mapping, [field]: value }
+          : mapping,
+      ),
+    );
+
+    setSupplierProductsError("");
+    setSupplierProductsMessage("");
+  }
+
+  async function handleSaveSupplierMapping(
+    mapping: SupplierProduct,
+  ): Promise<void> {
+    if (!isManager) return;
+
+    const packQty = Number(mapping.pack_qty);
+
+    const price =
+      mapping.last_price === null || String(mapping.last_price).trim() === ""
+        ? null
+        : Number(mapping.last_price);
+
+    const leadTime =
+      mapping.lead_time_days === null ||
+      String(mapping.lead_time_days).trim() === ""
+        ? null
+        : Number(mapping.lead_time_days);
+
+    if (!Number.isFinite(packQty) || packQty <= 0) {
+      setSupplierProductsError("Pack quantity must be greater than zero.");
+      return;
+    }
+
+    if (price !== null && (!Number.isFinite(price) || price < 0)) {
+      setSupplierProductsError("Last price must be zero or greater.");
+      return;
+    }
+
+    if (
+      leadTime !== null &&
+      (!Number.isInteger(leadTime) || leadTime < 0)
+    ) {
+      setSupplierProductsError(
+        "Lead time must be a whole number of days, zero or greater.",
+      );
+      return;
+    }
+
+    setSavingSupplierProduct(mapping.supplier_product_id);
+    setSupplierProductsError("");
+    setSupplierProductsMessage("");
+
+    try {
+      const updated = await updateSupplierProduct(
+        mapping.supplier_product_id,
+        {
+          supplier_sku: mapping.supplier_sku?.trim() || null,
+          pack_qty: packQty,
+          last_price: price,
+          lead_time_days: leadTime,
+        },
+      );
+
+      setSupplierProducts((current) =>
+        current.map((item) =>
+          item.supplier_product_id === updated.supplier_product_id
+            ? updated
+            : item,
+        ),
+      );
+
+      setSupplierProductsMessage("Supplier details saved.");
+    } catch (err) {
+      setSupplierProductsError(
+        err instanceof Error
+          ? err.message
+          : "Unable to save supplier details.",
+      );
+    } finally {
+      setSavingSupplierProduct("");
+    }
+  }
+
+  async function handleSetPreferredSupplier(
+    mapping: SupplierProduct,
+  ): Promise<void> {
+    if (!isManager || mapping.preferred) return;
+
+    setSavingSupplierProduct(mapping.supplier_product_id);
+    setSupplierProductsError("");
+    setSupplierProductsMessage("");
+
+    try {
+      const updated = await updateSupplierProduct(
+        mapping.supplier_product_id,
+        { preferred: true },
+      );
+
+      setSupplierProducts((current) =>
+        current.map((item) => ({
+          ...item,
+          preferred:
+            item.supplier_product_id === updated.supplier_product_id,
+        })),
+      );
+
+      setSupplierProductsMessage(
+        `${updated.supplier_name} is now the preferred supplier.`,
+      );
+    } catch (err) {
+      setSupplierProductsError(
+        err instanceof Error
+          ? err.message
+          : "Unable to update the preferred supplier.",
+      );
+    } finally {
+      setSavingSupplierProduct("");
+    }
+  }
+
+  async function handleDeleteSupplierMapping(
+    mapping: SupplierProduct,
+  ): Promise<void> {
+    if (!isManager) return;
+
+    const confirmed = window.confirm(
+      `Remove ${mapping.supplier_name} from this product's supplier list?`,
+    );
+
+    if (!confirmed) return;
+
+    setDeletingSupplierProduct(mapping.supplier_product_id);
+    setSupplierProductsError("");
+    setSupplierProductsMessage("");
+
+    try {
+      await deleteSupplierProduct(mapping.supplier_product_id);
+
+      setSupplierProducts((current) =>
+        current.filter(
+          (item) =>
+            item.supplier_product_id !== mapping.supplier_product_id,
+        ),
+      );
+
+      setSupplierProductsMessage("Supplier mapping removed.");
+    } catch (err) {
+      setSupplierProductsError(
+        err instanceof Error
+          ? err.message
+          : "Unable to remove supplier.",
+      );
+    } finally {
+      setDeletingSupplierProduct("");
+    }
+  }
+
+  async function handleAddSupplierMapping(): Promise<void> {
+    if (!id || !isManager) return;
+
+    const productId = id;
+    const packQty = Number(newPackQty);
+    const price =
+      newLastPrice.trim() === "" ? null : Number(newLastPrice);
+    const leadTime =
+      newLeadTime.trim() === "" ? null : Number(newLeadTime);
+
+    if (!newSupplierId) {
+      setSupplierProductsError("Select a supplier.");
+      return;
+    }
+
+    if (!Number.isFinite(packQty) || packQty <= 0) {
+      setSupplierProductsError("Pack quantity must be greater than zero.");
+      return;
+    }
+
+    if (price !== null && (!Number.isFinite(price) || price < 0)) {
+      setSupplierProductsError("Last price must be zero or greater.");
+      return;
+    }
+
+    if (
+      leadTime !== null &&
+      (!Number.isInteger(leadTime) || leadTime < 0)
+    ) {
+      setSupplierProductsError(
+        "Lead time must be a whole number of days, zero or greater.",
+      );
+      return;
+    }
+
+    setSavingSupplierProduct("new");
+    setSupplierProductsError("");
+    setSupplierProductsMessage("");
+
+    try {
+      const created = await createSupplierProduct({
+        supplier_id: newSupplierId,
+        product_id: productId,
+        supplier_sku: newSupplierSku.trim() || null,
+        pack_qty: packQty,
+        last_price: price,
+        lead_time_days: leadTime,
+        preferred: newPreferred,
+      });
+
+      setSupplierProducts((current) => [
+        ...current.map((item) => ({
+          ...item,
+          preferred: newPreferred ? false : item.preferred,
+        })),
+        created,
+      ]);
+
+      setNewSupplierId("");
+      setNewSupplierSku("");
+      setNewPackQty("1");
+      setNewLastPrice("");
+      setNewLeadTime("");
+      setNewPreferred(false);
+
+      setSupplierProductsMessage("Supplier added to this product.");
+    } catch (err) {
+      setSupplierProductsError(
+        err instanceof Error ? err.message : "Unable to add supplier.",
+      );
+    } finally {
+      setSavingSupplierProduct("");
+    }
+  }
+
   const product = details?.product;
   const totalOnHand = details ? Number(details.summary.total_on_hand) : 0;
-  const totalOnOrder = onOrderRows.reduce((sum, row) => sum + Number(row.on_order), 0);
+  const totalOnOrder = onOrderRows.reduce(
+    (sum, row) => sum + Number(row.on_order),
+    0,
+  );
   const stockStatus = totalOnHand <= 0 ? "out" : "available";
 
   const inventoryLink = product
@@ -741,22 +1110,443 @@ export default function ProductDetails() {
               </div>
             </section>
 
-            <section className="pd-panel f12-on-order" aria-labelledby="f12-product-on-order">
+            <section
+              className="pd-panel f12-on-order"
+              aria-labelledby="f12-product-on-order"
+            >
               <div className="pd-panel-header pd-panel-header-with-action">
                 <div>
                   <span className="pd-section-kicker">PURCHASING</span>
-                  <h2 id="f12-product-on-order">On order — {onOrderLoading ? "Loading…" : onOrderError ? "Unavailable" : formatQuantity(totalOnOrder)}</h2>
-                  <p>Outstanding issued purchase orders only. Not included in on-hand inventory.</p>
+                  <h2 id="f12-product-on-order">
+                    On order —{" "}
+                    {onOrderLoading
+                      ? "Loading…"
+                      : onOrderError
+                        ? "Unavailable"
+                        : formatQuantity(totalOnOrder)}
+                  </h2>
+                  <p>
+                    Outstanding issued purchase orders only. Not included in
+                    on-hand inventory.
+                  </p>
                 </div>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOnOrderRevision(n => n + 1)} disabled={onOrderLoading}>Refresh</button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setOnOrderRevision((n) => n + 1)}
+                  disabled={onOrderLoading}
+                >
+                  Refresh
+                </button>
               </div>
-              {onOrderLoading && <p className="pd-empty" role="status">Loading purchase order quantities…</p>}
-              {onOrderError && <p className="pd-feedback pd-feedback-error" role="alert">{onOrderError}</p>}
-              {!onOrderLoading && !onOrderError && onOrderRows.length === 0 && <p className="pd-empty">No outstanding issued purchase orders for this product.</p>}
-              {!onOrderLoading && !onOrderError && onOrderRows.length > 0 && (
-                <div className="pd-table-scroll"><table className="data-table pd-table"><thead><tr><th>Destination</th><th className="pd-numeric">Outstanding base units</th></tr></thead><tbody>
-                  {onOrderRows.map(row => <tr key={row.location_id}><td>{row.location_name}</td><td className="pd-numeric">{formatQuantity(row.on_order)}</td></tr>)}
-                </tbody></table></div>
+
+              {onOrderLoading && (
+                <p className="pd-empty" role="status">
+                  Loading purchase order quantities…
+                </p>
+              )}
+
+              {onOrderError && (
+                <p className="pd-feedback pd-feedback-error" role="alert">
+                  {onOrderError}
+                </p>
+              )}
+
+              {!onOrderLoading &&
+                !onOrderError &&
+                onOrderRows.length === 0 && (
+                  <p className="pd-empty">
+                    No outstanding issued purchase orders for this product.
+                  </p>
+                )}
+
+              {!onOrderLoading &&
+                !onOrderError &&
+                onOrderRows.length > 0 && (
+                  <div className="pd-table-scroll">
+                    <table className="data-table pd-table">
+                      <thead>
+                        <tr>
+                          <th>Destination</th>
+                          <th className="pd-numeric">
+                            Outstanding base units
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {onOrderRows.map((row) => (
+                          <tr key={row.location_id}>
+                            <td>{row.location_name}</td>
+                            <td className="pd-numeric">
+                              {formatQuantity(row.on_order)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+            </section>
+
+            {/* F13: Supplier sourcing */}
+            <section
+              className="pd-panel pd-table-panel"
+              aria-labelledby="pd-suppliers-heading"
+            >
+              <div className="pd-panel-header pd-panel-header-with-action">
+                <div>
+                  <span className="pd-section-kicker">PURCHASING</span>
+                  <h2 id="pd-suppliers-heading">Supplier sourcing</h2>
+                  <p>
+                    Supplier-specific product codes, pack quantities, prices
+                    and lead times.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setSupplierProductsRevision((revision) => revision + 1)
+                  }
+                  disabled={supplierProductsLoading}
+                >
+                  Refresh
+                </button>
+              </div>
+
+              {supplierProductsMessage && (
+                <p className="pd-feedback pd-feedback-success" role="status">
+                  {supplierProductsMessage}
+                </p>
+              )}
+
+              {supplierProductsError && (
+                <p className="pd-feedback pd-feedback-error" role="alert">
+                  {supplierProductsError}
+                </p>
+              )}
+
+              {supplierProductsLoading ? (
+                <p className="pd-empty" role="status">
+                  Loading supplier information…
+                </p>
+              ) : supplierProducts.length === 0 ? (
+                <p className="pd-empty">
+                  No suppliers have been linked to this product yet.
+                </p>
+              ) : (
+                <div className="pd-table-scroll">
+                  <table className="data-table pd-table">
+                    <thead>
+                      <tr>
+                        <th>Supplier</th>
+                        <th>Supplier SKU</th>
+                        <th className="pd-numeric">Pack quantity</th>
+                        <th className="pd-numeric">Last price (ZAR)</th>
+                        <th className="pd-numeric">Lead time (days)</th>
+                        <th>Preferred</th>
+                        {isManager && <th>Actions</th>}
+                      </tr>
+                    </thead>
+
+                    <tbody>
+                      {supplierProducts.map((mapping) => {
+                        const saving =
+                          savingSupplierProduct ===
+                          mapping.supplier_product_id;
+
+                        const deleting =
+                          deletingSupplierProduct ===
+                          mapping.supplier_product_id;
+
+                        return (
+                          <tr key={mapping.supplier_product_id}>
+                            <td>
+                              <strong>{mapping.supplier_name}</strong>
+                              <div className="pd-code">
+                                {mapping.supplier_code}
+                              </div>
+                              {mapping.supplier_status !== "active" && (
+                                <span className="pd-pill pd-pill-archived">
+                                  Inactive supplier
+                                </span>
+                              )}
+                            </td>
+
+                            <td>
+                              {isManager ? (
+                                <input
+                                  type="text"
+                                  aria-label={`Supplier SKU for ${mapping.supplier_name}`}
+                                  value={mapping.supplier_sku ?? ""}
+                                  onChange={(event) =>
+                                    handleSupplierMappingChange(
+                                      mapping.supplier_product_id,
+                                      "supplier_sku",
+                                      event.target.value,
+                                    )
+                                  }
+                                  disabled={saving || deleting}
+                                />
+                              ) : (
+                                mapping.supplier_sku || "—"
+                              )}
+                            </td>
+
+                            <td className="pd-numeric">
+                              {isManager ? (
+                                <input
+                                  type="number"
+                                  min="0.0001"
+                                  step="any"
+                                  aria-label={`Pack quantity for ${mapping.supplier_name}`}
+                                  value={String(mapping.pack_qty)}
+                                  onChange={(event) =>
+                                    handleSupplierMappingChange(
+                                      mapping.supplier_product_id,
+                                      "pack_qty",
+                                      event.target.value,
+                                    )
+                                  }
+                                  disabled={saving || deleting}
+                                />
+                              ) : (
+                                formatQuantity(mapping.pack_qty)
+                              )}
+                            </td>
+
+                            <td className="pd-numeric">
+                              {isManager ? (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  aria-label={`Last price for ${mapping.supplier_name}`}
+                                  value={mapping.last_price ?? ""}
+                                  onChange={(event) =>
+                                    handleSupplierMappingChange(
+                                      mapping.supplier_product_id,
+                                      "last_price",
+                                      event.target.value,
+                                    )
+                                  }
+                                  disabled={saving || deleting}
+                                />
+                              ) : mapping.last_price === null ? (
+                                "Not recorded"
+                              ) : (
+                                formatPrice(mapping.last_price)
+                              )}
+                            </td>
+
+                            <td className="pd-numeric">
+                              {isManager ? (
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  aria-label={`Lead time for ${mapping.supplier_name}`}
+                                  value={mapping.lead_time_days ?? ""}
+                                  onChange={(event) =>
+                                    handleSupplierMappingChange(
+                                      mapping.supplier_product_id,
+                                      "lead_time_days",
+                                      event.target.value,
+                                    )
+                                  }
+                                  disabled={saving || deleting}
+                                />
+                              ) : (
+                                mapping.lead_time_days ?? "Not recorded"
+                              )}
+                            </td>
+
+                            <td>
+                              {mapping.preferred ? (
+                                <span className="pd-pill pd-pill-active">
+                                  Preferred
+                                </span>
+                              ) : isManager ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() =>
+                                    void handleSetPreferredSupplier(mapping)
+                                  }
+                                  disabled={saving || deleting}
+                                >
+                                  Set preferred
+                                </button>
+                              ) : (
+                                "No"
+                              )}
+                            </td>
+
+                            {isManager && (
+                              <td>
+                                <div className="pd-supplier-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    onClick={() =>
+                                      void handleSaveSupplierMapping(mapping)
+                                    }
+                                    disabled={saving || deleting}
+                                  >
+                                    {saving ? "Saving…" : "Save"}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() =>
+                                      void handleDeleteSupplierMapping(mapping)
+                                    }
+                                    disabled={saving || deleting}
+                                  >
+                                    {deleting ? "Removing…" : "Remove"}
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {isManager && (
+                <div className="pd-description">
+                  <h3>Add supplier to this product</h3>
+
+                  <div className="pd-info-grid">
+                    <div>
+                      <label htmlFor="pd-new-supplier">Supplier</label>
+                      <select
+                        id="pd-new-supplier"
+                        value={newSupplierId}
+                        onChange={(event) =>
+                          setNewSupplierId(event.target.value)
+                        }
+                        disabled={savingSupplierProduct === "new"}
+                      >
+                        <option value="">Select an active supplier</option>
+                        {suppliers
+                          .filter(
+                            (supplier) =>
+                              supplier.status === "active" &&
+                              !supplierProducts.some(
+                                (mapping) =>
+                                  mapping.supplier_id === supplier.supplier_id,
+                              ),
+                          )
+                          .map((supplier) => (
+                            <option
+                              key={supplier.supplier_id}
+                              value={supplier.supplier_id}
+                            >
+                              {supplier.name} ({supplier.supplier_code})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="pd-new-supplier-sku">
+                        Supplier SKU
+                      </label>
+                      <input
+                        id="pd-new-supplier-sku"
+                        type="text"
+                        value={newSupplierSku}
+                        onChange={(event) =>
+                          setNewSupplierSku(event.target.value)
+                        }
+                        placeholder="Optional"
+                        disabled={savingSupplierProduct === "new"}
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="pd-new-pack-qty">Pack quantity</label>
+                      <input
+                        id="pd-new-pack-qty"
+                        type="number"
+                        min="0.0001"
+                        step="any"
+                        value={newPackQty}
+                        onChange={(event) =>
+                          setNewPackQty(event.target.value)
+                        }
+                        disabled={savingSupplierProduct === "new"}
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="pd-new-last-price">
+                        Last price (ZAR)
+                      </label>
+                      <input
+                        id="pd-new-last-price"
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={newLastPrice}
+                        onChange={(event) =>
+                          setNewLastPrice(event.target.value)
+                        }
+                        placeholder="Optional"
+                        disabled={savingSupplierProduct === "new"}
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="pd-new-lead-time">
+                        Lead time (days)
+                      </label>
+                      <input
+                        id="pd-new-lead-time"
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={newLeadTime}
+                        onChange={(event) =>
+                          setNewLeadTime(event.target.value)
+                        }
+                        placeholder="Optional"
+                        disabled={savingSupplierProduct === "new"}
+                      />
+                    </div>
+                  </div>
+
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={newPreferred}
+                      onChange={(event) =>
+                        setNewPreferred(event.target.checked)
+                      }
+                      disabled={savingSupplierProduct === "new"}
+                    />{" "}
+                    Set as preferred supplier
+                  </label>
+
+                  <div style={{ marginTop: "1rem" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handleAddSupplierMapping()}
+                      disabled={savingSupplierProduct === "new"}
+                    >
+                      {savingSupplierProduct === "new"
+                        ? "Adding supplier…"
+                        : "Add supplier"}
+                    </button>
+                  </div>
+                </div>
               )}
             </section>
 
@@ -921,10 +1711,7 @@ export default function ProductDetails() {
                             <tr key={location.location_id}>
                               <td>
                                 <span className="pd-table-primary">
-                                  <Warehouse
-                                    size={15}
-                                    aria-hidden="true"
-                                  />
+                                  <Warehouse size={15} aria-hidden="true" />
                                   {location.location_name}
                                 </span>
                               </td>
@@ -949,8 +1736,7 @@ export default function ProductDetails() {
                                     value={values?.min ?? ""}
                                     disabled={
                                       !values ||
-                                      savingRuleLocation ===
-                                        location.location_id
+                                      savingRuleLocation === location.location_id
                                     }
                                     onChange={(event) =>
                                       handleReorderRuleChange(
@@ -977,8 +1763,7 @@ export default function ProductDetails() {
                                     value={values?.max ?? ""}
                                     disabled={
                                       !values ||
-                                      savingRuleLocation ===
-                                        location.location_id
+                                      savingRuleLocation === location.location_id
                                     }
                                     onChange={(event) =>
                                       handleReorderRuleChange(
@@ -1002,8 +1787,7 @@ export default function ProductDetails() {
                                     className="btn btn-primary"
                                     disabled={
                                       !values ||
-                                      savingRuleLocation ===
-                                        location.location_id
+                                      savingRuleLocation === location.location_id
                                     }
                                     onClick={() =>
                                       void handleSaveReorderRule(
@@ -1011,8 +1795,7 @@ export default function ProductDetails() {
                                       )
                                     }
                                   >
-                                    {savingRuleLocation ===
-                                    location.location_id
+                                    {savingRuleLocation === location.location_id
                                       ? "Saving…"
                                       : "Save"}
                                   </button>
@@ -1036,9 +1819,7 @@ export default function ProductDetails() {
                 <div>
                   <span className="pd-section-kicker">AUDIT TRAIL</span>
                   <h2 id="pd-movements-heading">Recent stock movements</h2>
-                  <p>
-                    Latest recorded transactions for this product.
-                  </p>
+                  <p>Latest recorded transactions for this product.</p>
                 </div>
 
                 <Link to={historyLink} className="pd-text-action">
@@ -1089,20 +1870,12 @@ export default function ProductDetails() {
                               }`}
                             >
                               {Number(movement.quantity_change) >= 0 ? (
-                                <ArrowDownLeft
-                                  size={13}
-                                  aria-hidden="true"
-                                />
+                                <ArrowDownLeft size={13} aria-hidden="true" />
                               ) : (
-                                <ArrowUpRight
-                                  size={13}
-                                  aria-hidden="true"
-                                />
+                                <ArrowUpRight size={13} aria-hidden="true" />
                               )}
 
-                              {Number(movement.quantity_change) > 0
-                                ? "+"
-                                : ""}
+                              {Number(movement.quantity_change) > 0 ? "+" : ""}
                               {formatQuantity(movement.quantity_change)}
                             </span>
                           </td>
