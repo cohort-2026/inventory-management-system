@@ -161,10 +161,11 @@ function App() {
             }
           />
 
+          {/* Shelf Labels: Managers and Inventory Staff only. */}
           <Route
             path="/shelf-labels"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <ShelfLabels />
               </ProtectedRoute>
             }
@@ -184,10 +185,11 @@ function App() {
             }
           />
 
+          {/* Counts: Managers and Inventory Staff only. */}
           <Route
             path="/counts"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <InventoryCount />
               </ProtectedRoute>
             }
@@ -205,7 +207,7 @@ function App() {
           <Route
             path="/counts/:countId"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <InventoryCountDetail />
               </ProtectedRoute>
             }
@@ -229,10 +231,11 @@ function App() {
             }
           />
 
+          {/* Movement History: Managers and Inventory Staff only. */}
           <Route
             path="/movements"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <StockMovementHistory />
               </ProtectedRoute>
             }
@@ -240,13 +243,18 @@ function App() {
 
           <Route
             path="/stock_movement_history"
-            element={<LegacyMovementRedirect />}
+            element={
+              <ProtectedRoute>
+                <LegacyMovementRedirect />
+              </ProtectedRoute>
+            }
           />
 
+          {/* Suppliers: Managers and Inventory Staff only. */}
           <Route
             path="/suppliers"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <Suppliers />
               </ProtectedRoute>
             }
@@ -270,10 +278,11 @@ function App() {
             }
           />
 
+          {/* Locations: Managers and Inventory Staff only. */}
           <Route
             path="/locations"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <Locations />
               </ProtectedRoute>
             }
@@ -289,10 +298,11 @@ function App() {
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
 
+          {/* Replenishment: Managers and Inventory Staff only. */}
           <Route
             path="/reorder"
             element={
-              <ProtectedRoute>
+              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <Reorder />
               </ProtectedRoute>
             }
@@ -307,6 +317,7 @@ function App() {
             }
           />
 
+          {/* Incoming Transfers: Managers and Inventory Staff only. */}
           <Route
             path="/incoming-transfers"
             element={
@@ -316,8 +327,24 @@ function App() {
             }
           />
 
-          <Route path="/purchase-orders" element={<ProtectedRoute><PurchaseOrders /></ProtectedRoute>} />
-          <Route path="/purchase-orders/:id" element={<ProtectedRoute><PurchaseOrderDetail /></ProtectedRoute>} />
+          <Route
+            path="/purchase-orders"
+            element={
+              <ProtectedRoute>
+                <PurchaseOrders />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/purchase-orders/:id"
+            element={
+              <ProtectedRoute>
+                <PurchaseOrderDetail />
+              </ProtectedRoute>
+            }
+          />
+
           <Route path="*" element={<NotFound />} />
         </Routes>
       </BrowserRouter>
