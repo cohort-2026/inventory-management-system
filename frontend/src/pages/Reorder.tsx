@@ -20,6 +20,12 @@ type ReorderItem = {
   source_location_name: string | null;
   source_on_hand: string | null;
   source_available_quantity: string | null;
+  preferred_supplier_id: string | null;
+  preferred_supplier_name: string | null;
+  supplier_sku: string | null;
+  pack_qty: string | null;
+  last_price: string | null;
+  lead_time_days: number | null;
   suggested_source: string;
 };
 
@@ -32,15 +38,24 @@ const BASE = `${
   import.meta.env.VITE_API_URL ?? "http://localhost:5000"
 }/api`;
 
-function numberValue(value: string | null | undefined): number {
+function numberValue(value: string | number | null | undefined): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function formatQuantity(value: string | null | undefined): string {
+function formatQuantity(value: string | number | null | undefined): string {
   return new Intl.NumberFormat(undefined, {
     maximumFractionDigits: 2,
   }).format(numberValue(value));
+}
+
+function formatPrice(value: string | null): string {
+  if (value === null) return "Not recorded";
+
+  return `R ${new Intl.NumberFormat("en-ZA", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(numberValue(value))}`;
 }
 
 function rowKey(item: ReorderItem): string {
@@ -144,9 +159,9 @@ export default function Reorder() {
         item.product_name.toLowerCase().includes(term) ||
         item.sku.toLowerCase().includes(term) ||
         item.location_name.toLowerCase().includes(term) ||
-        (item.source_location_name ?? "")
-          .toLowerCase()
-          .includes(term);
+        (item.source_location_name ?? "").toLowerCase().includes(term) ||
+        (item.preferred_supplier_name ?? "").toLowerCase().includes(term) ||
+        (item.supplier_sku ?? "").toLowerCase().includes(term);
 
       const matchesLocation =
         !locationFilter || item.location_id === locationFilter;
@@ -179,13 +194,10 @@ export default function Reorder() {
 
   const allVisibleSelected =
     filteredItems.length > 0 &&
-    filteredItems.every((item) =>
-      selected.includes(rowKey(item)),
-    );
+    filteredItems.every((item) => selected.includes(rowKey(item)));
 
   const totalRecommended = filteredItems.reduce(
-    (total, item) =>
-      total + numberValue(item.recommended_quantity),
+    (total, item) => total + numberValue(item.recommended_quantity),
     0,
   );
 
@@ -232,6 +244,11 @@ export default function Reorder() {
       "Suggested source",
       "Source location",
       "Source available quantity",
+      "Preferred supplier",
+      "Supplier SKU",
+      "Supplier pack quantity",
+      "Last supplier price (ZAR)",
+      "Supplier lead time (days)",
     ];
 
     const csvRows = rows.map((item) =>
@@ -247,6 +264,11 @@ export default function Reorder() {
         item.suggested_source,
         item.source_location_name ?? "",
         item.source_available_quantity ?? "",
+        item.preferred_supplier_name ?? "",
+        item.supplier_sku ?? "",
+        item.pack_qty ?? "",
+        item.last_price ?? "",
+        item.lead_time_days ?? "",
       ]
         .map(csvValue)
         .join(","),
@@ -272,9 +294,7 @@ export default function Reorder() {
 
     URL.revokeObjectURL(url);
 
-    setActionMessage(
-      `Exported ${rows.length} replenishment item(s).`,
-    );
+    setActionMessage(`Exported ${rows.length} replenishment item(s).`);
   }
 
   async function copySelected() {
@@ -292,7 +312,9 @@ export default function Reorder() {
       ...selectedItems.map((item) => {
         const source = item.source_location_name
           ? `${item.source_location_name} (${formatQuantity(item.source_available_quantity)} available)`
-          : "Supplier required";
+          : item.preferred_supplier_name
+            ? `Supplier: ${item.preferred_supplier_name}`
+            : "Supplier required";
 
         return [
           `Product: ${item.product_name}`,
@@ -304,6 +326,10 @@ export default function Reorder() {
           `Maximum: ${formatQuantity(item.max_quantity)}`,
           `Recommended quantity: ${formatQuantity(item.recommended_quantity)}`,
           `Source: ${source}`,
+          `Supplier SKU: ${item.supplier_sku ?? "Not recorded"}`,
+          `Supplier pack quantity: ${item.pack_qty ? formatQuantity(item.pack_qty) : "Not recorded"}`,
+          `Last supplier price: ${formatPrice(item.last_price)}`,
+          `Supplier lead time: ${item.lead_time_days === null ? "Not recorded" : `${item.lead_time_days} days`}`,
         ].join("\n");
       }),
     ];
@@ -325,41 +351,65 @@ export default function Reorder() {
     if (numberValue(item.recommended_quantity) <= 0) {
       return <Badge status="ok">Covered by open PO</Badge>;
     }
-    if (!item.source_location_name) {
-      return <Badge status="out">Supplier required</Badge>;
-    }
 
-    const available = numberValue(
-      item.source_available_quantity,
-    );
+    if (item.source_location_name) {
+      const available = numberValue(item.source_available_quantity);
+      const recommended = numberValue(item.recommended_quantity);
 
-    const recommended = numberValue(
-      item.recommended_quantity,
-    );
+      if (available < recommended) {
+        return (
+          <div>
+            <Badge status="low">Insufficient transfer stock</Badge>
+            <div className="text-muted">
+              {item.source_location_name} ·{" "}
+              {formatQuantity(item.source_available_quantity)} available
+            </div>
+          </div>
+        );
+      }
 
-    if (available < recommended) {
       return (
         <div>
-          <Badge status="low">
-            Insufficient transfer stock
-          </Badge>
+          <Badge status="ok">Location transfer</Badge>
+          <div>{item.source_location_name}</div>
           <div className="text-muted">
-            {item.source_location_name} ·{" "}
             {formatQuantity(item.source_available_quantity)} available
           </div>
         </div>
       );
     }
 
-    return (
-      <div>
-        <Badge status="ok">Location transfer</Badge>
-        <div>{item.source_location_name}</div>
-        <div className="text-muted">
-          {formatQuantity(item.source_available_quantity)} available
+    if (item.preferred_supplier_name) {
+      return (
+        <div>
+          <Badge status="low">Preferred supplier</Badge>
+          <div>{item.preferred_supplier_name}</div>
+          {item.supplier_sku && (
+            <div className="text-muted">
+              Supplier SKU: {item.supplier_sku}
+            </div>
+          )}
+          {item.pack_qty !== null && (
+            <div className="text-muted">
+              Pack quantity: {formatQuantity(item.pack_qty)}
+            </div>
+          )}
+          {item.last_price !== null && (
+            <div className="text-muted">
+              Last price: {formatPrice(item.last_price)}
+            </div>
+          )}
+          <div className="text-muted">
+            Lead time:{" "}
+            {item.lead_time_days === null
+              ? "Not recorded"
+              : `${item.lead_time_days} days`}
+          </div>
         </div>
-      </div>
-    );
+      );
+    }
+
+    return <Badge status="out">Supplier required</Badge>;
   }
 
   function canTransfer(item: ReorderItem): boolean {
@@ -392,9 +442,7 @@ export default function Reorder() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() =>
-                setRevision((current) => current + 1)
-              }
+              onClick={() => setRevision((current) => current + 1)}
               disabled={loading}
             >
               Refresh
@@ -408,24 +456,18 @@ export default function Reorder() {
         >
           <div className="f04-summary-item">
             <span>Replenishment items</span>
-            <strong>
-              {loading ? "—" : filteredItems.length}
-            </strong>
+            <strong>{loading ? "—" : filteredItems.length}</strong>
           </div>
 
           <div className="f04-summary-item">
             <span>Locations affected</span>
-            <strong>
-              {loading ? "—" : groupedItems.length}
-            </strong>
+            <strong>{loading ? "—" : groupedItems.length}</strong>
           </div>
 
           <div className="f04-summary-item">
             <span>Total recommended units</span>
             <strong>
-              {loading
-                ? "—"
-                : formatQuantity(String(totalRecommended))}
+              {loading ? "—" : formatQuantity(String(totalRecommended))}
             </strong>
           </div>
 
@@ -437,15 +479,13 @@ export default function Reorder() {
 
         <div className="f04-filter-bar">
           <label>
-            Search products or locations
+            Search products, suppliers or locations
             <input
               className="field-input"
               type="search"
               value={search}
-              onChange={(event) =>
-                setSearch(event.target.value)
-              }
-              placeholder="Search product name, SKU or location"
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search product, SKU, supplier or location"
             />
           </label>
 
@@ -497,18 +537,11 @@ export default function Reorder() {
           </button>
         </div>
 
-        {actionMessage && (
-          <p role="status">{actionMessage}</p>
-        )}
-
-        {actionError && (
-          <p role="alert">{actionError}</p>
-        )}
+        {actionMessage && <p role="status">{actionMessage}</p>}
+        {actionError && <p role="alert">{actionError}</p>}
 
         {loading && (
-          <p role="status">
-            Loading replenishment recommendations…
-          </p>
+          <p role="status">Loading replenishment recommendations…</p>
         )}
 
         {error && (
@@ -517,9 +550,7 @@ export default function Reorder() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() =>
-                setRevision((current) => current + 1)
-              }
+              onClick={() => setRevision((current) => current + 1)}
             >
               Retry
             </button>
@@ -588,14 +619,9 @@ export default function Reorder() {
                                 <input
                                   type="checkbox"
                                   aria-label={`Select ${item.product_name} at ${item.location_name}`}
-                                  checked={selected.includes(
-                                    rowKey(item),
-                                  )}
+                                  checked={selected.includes(rowKey(item))}
                                   onChange={(event) =>
-                                    toggleItem(
-                                      item,
-                                      event.target.checked,
-                                    )
+                                    toggleItem(item, event.target.checked)
                                   }
                                 />
                               </td>
@@ -617,13 +643,14 @@ export default function Reorder() {
 
                               <td>
                                 <strong>
-                                  {formatQuantity(
-                                    item.recommended_quantity,
-                                  )}
+                                  {formatQuantity(item.recommended_quantity)}
                                 </strong>
-                                {numberValue(item.recommended_quantity) === 0 && numberValue(item.on_order) > 0 && (
-                                  <div className="text-muted">Covered by open PO</div>
-                                )}
+                                {numberValue(item.recommended_quantity) === 0 &&
+                                  numberValue(item.on_order) > 0 && (
+                                    <div className="text-muted">
+                                      Covered by open PO
+                                    </div>
+                                  )}
                               </td>
 
                               <td>{sourceDisplay(item)}</td>
