@@ -1,6 +1,8 @@
 
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { useAuth } from "../utils/AuthContext";
+
 import {
   LayoutDashboard,
   Package,
@@ -36,14 +38,37 @@ const NAV_ITEMS = [
   { label: "Suppliers", path: "/suppliers", icon: Truck },
   { label: "Receiving", path: "/receiving", icon: ClipboardList },
   { label: "Purchase Orders", path: "/purchase-orders", icon: ShoppingCart },
-  { label: "Incoming Transfers", path: "/incoming-transfers", icon: ArrowLeftRight },
+  {
+    label: "Incoming Transfers",
+    path: "/incoming-transfers",
+    icon: ArrowLeftRight,
+  },
   { label: "Shelf Labels", path: "/shelf-labels", icon: Tags },
   { label: "Settings", path: "/settings", icon: Settings },
 ];
 
+const VIEWER_RESTRICTED_PATHS = new Set([
+  "/reorder",
+  "/counts",
+  "/locations",
+  "/movements",
+  "/suppliers",
+  "/incoming-transfers",
+  "/shelf-labels",
+]);
+
 export default function Sidebar() {
   const [reorderCount, setReorderCount] = useState(0);
   const location = useLocation();
+  const { user } = useAuth();
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (user?.roleName === "Viewer") {
+      return !VIEWER_RESTRICTED_PATHS.has(item.path);
+    }
+
+    return true;
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,10 +103,14 @@ export default function Sidebar() {
       }
     };
 
-    fetchReorderCount();
+    if (user?.roleName !== "Viewer") {
+      fetchReorderCount();
+    } else {
+      setReorderCount(0);
+    }
 
     return () => controller.abort();
-  }, [location.pathname]);
+  }, [location.pathname, user?.roleName]);
 
   return (
     <aside className="app-sidebar enterprise-navy-sidebar">
@@ -89,6 +118,7 @@ export default function Sidebar() {
         <span className="sidebar-brand-mark" aria-hidden="true">
           <Boxes size={18} />
         </span>
+
         <span className="sidebar-brand-name">Inventory App</span>
       </div>
 
@@ -96,7 +126,7 @@ export default function Sidebar() {
         <p className="sidebar-section-label">WORKSPACE</p>
 
         <ul className="sidebar-nav">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
 
             return (
@@ -107,7 +137,11 @@ export default function Sidebar() {
                     `sidebar-link${isActive ? " active" : ""}`
                   }
                 >
-                  <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                  <Icon
+                    size={18}
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
 
                   <span>{item.label}</span>
 
