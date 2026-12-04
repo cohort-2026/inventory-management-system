@@ -1,4 +1,3 @@
-
 const API_BASE_URL = `${import.meta.env.VITE_API_URL ?? "http://localhost:5000"}/api`;
 
 export interface InventoryRecord {
@@ -151,9 +150,27 @@ export interface CreateStockMovementInput {
   notes?: string;
 }
 
-export interface StockMovementResult {
-  movement: Record<string, unknown>;
+export interface PendingMovementRequest {
+  request_id: string;
+  status: "PENDING";
+  movement_type: string;
+  quantity: string;
+  estimated_unit_cost: string | null;
+  estimated_value: string | null;
+  cost_estimate_unavailable: boolean;
+  created_at: string;
 }
+
+export type StockMovementResult =
+  | {
+      kind: "posted";
+      movement: Record<string, unknown>;
+    }
+  | {
+      kind: "pending";
+      request: PendingMovementRequest;
+      message?: string;
+    };
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return (
@@ -619,6 +636,12 @@ export async function getReasonCodes(
   return data.reason_codes as ReasonCode[];
 }
 
+/**
+ * Creates a stock movement.
+ *
+ * A normal movement returns kind "posted".
+ * A movement requiring Manager approval returns kind "pending".
+ */
 export async function createStockMovement(
   movement: CreateStockMovementInput,
 ): Promise<StockMovementResult> {
@@ -630,13 +653,51 @@ export async function createStockMovement(
     body: JSON.stringify(movement),
   });
 
-  if (!isObject(data) || !isObject(data.movement)) {
+  if (!isObject(data)) {
     throw new Error(
       "The server returned an unexpected stock movement response. Verify the operation before retrying.",
     );
   }
 
-  return {
-    movement: data.movement,
-  };
+  // HTTP 202: the movement is waiting for Manager approval.
+  if (isObject(data.request)) {
+    const requestData = data.request;
+
+    if (
+      typeof requestData.request_id !== "string" ||
+      requestData.status !== "PENDING" ||
+      typeof requestData.movement_type !== "string" ||
+      typeof requestData.quantity !== "string" ||
+      (requestData.estimated_unit_cost !== null &&
+        typeof requestData.estimated_unit_cost !== "string") ||
+      (requestData.estimated_value !== null &&
+        typeof requestData.estimated_value !== "string") ||
+      typeof requestData.cost_estimate_unavailable !== "boolean" ||
+      typeof requestData.created_at !== "string"
+    ) {
+      throw new Error(
+        "The server returned an invalid movement approval request.",
+      );
+    }
+
+    return {
+      kind: "pending",
+      request: requestData as unknown as PendingMovementRequest,
+      ...(typeof data.message === "string"
+        ? { message: data.message }
+        : {}),
+    };
+  }
+
+  // HTTP 201: the movement was posted immediately.
+  if (isObject(data.movement)) {
+    return {
+      kind: "posted",
+      movement: data.movement,
+    };
+  }
+
+  throw new Error(
+    "The server returned an unexpected stock movement response. Verify the operation before retrying.",
+  );
 }

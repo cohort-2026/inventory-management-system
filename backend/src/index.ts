@@ -22,6 +22,8 @@ import reorderRouter from './routes/reorder';
 import productPacksRouter from './routes/productPacks';
 import purchaseOrdersRouter from './routes/purchaseOrders';
 import supplierProductsRouter from './routes/supplierProducts';
+import approvalsRouter from './routes/approvals';
+import settingsRouter from './routes/settings';
 
 const app = express();
 
@@ -86,6 +88,12 @@ app.use('/api/purchase-orders', purchaseOrdersRouter);
 
 // F13 supplier-product catalogue and preferred sourcing
 app.use('/api/supplier-products', supplierProductsRouter);
+
+// F14 Manager movement approvals
+app.use('/api/approvals', approvalsRouter);
+
+// F14 Manager approval threshold settings
+app.use('/api/settings', settingsRouter);
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
