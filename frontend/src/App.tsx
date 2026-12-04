@@ -1,4 +1,3 @@
-
 import {
   BrowserRouter,
   Navigate,
@@ -39,6 +38,7 @@ import IncomingTransfers from "./pages/IncomingTransfers";
 import ShelfLabels from "./pages/ShelfLabels";
 import PurchaseOrders from "./pages/PurchaseOrders";
 import PurchaseOrderDetail from "./pages/PurchaseOrderDetail";
+import Approvals from "./pages/Approvals";
 
 function LegacyInventoryRedirect() {
   const location = useLocation();
@@ -246,6 +246,16 @@ function App() {
             element={
               <ProtectedRoute>
                 <LegacyMovementRedirect />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* F14: Manager-only movement approvals. */}
+          <Route
+            path="/approvals"
+            element={
+              <ProtectedRoute allowedRoles={["Manager"]}>
+                <Approvals />
               </ProtectedRoute>
             }
           />
