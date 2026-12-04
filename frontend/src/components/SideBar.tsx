@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Tags,
   ShoppingCart,
+  ShieldCheck,
 } from "lucide-react";
 
 const API_BASE_URL = `${
@@ -25,6 +26,12 @@ const API_BASE_URL = `${
 type ReorderResponse = {
   count?: number;
   reorder_items?: unknown[];
+};
+
+type ApprovalResponse = {
+  approvals?: unknown[];
+  requests?: unknown[];
+  data?: unknown[];
 };
 
 const NAV_ITEMS = [
@@ -44,6 +51,7 @@ const NAV_ITEMS = [
     icon: ArrowLeftRight,
   },
   { label: "Shelf Labels", path: "/shelf-labels", icon: Tags },
+  { label: "Approvals", path: "/approvals", icon: ShieldCheck },
   { label: "Settings", path: "/settings", icon: Settings },
 ];
 
@@ -59,10 +67,18 @@ const VIEWER_RESTRICTED_PATHS = new Set([
 
 export default function Sidebar() {
   const [reorderCount, setReorderCount] = useState(0);
+  const [approvalCount, setApprovalCount] = useState(0);
+
   const location = useLocation();
   const { user } = useAuth();
 
+  const isManager = user?.roleName === "Manager";
+
   const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (item.path === "/approvals") {
+      return isManager;
+    }
+
     if (user?.roleName === "Viewer") {
       return !VIEWER_RESTRICTED_PATHS.has(item.path);
     }
@@ -71,6 +87,10 @@ export default function Sidebar() {
   });
 
   useEffect(() => {
+    if (user?.roleName === "Viewer") {
+      return;
+    }
+
     const controller = new AbortController();
 
     const fetchReorderCount = async () => {
@@ -103,14 +123,52 @@ export default function Sidebar() {
       }
     };
 
-    if (user?.roleName !== "Viewer") {
-      fetchReorderCount();
-    } else {
-      setReorderCount(0);
-    }
+    void fetchReorderCount();
 
     return () => controller.abort();
   }, [location.pathname, user?.roleName]);
+
+  useEffect(() => {
+    if (!isManager) {
+      return;
+    }
+
+    const controller = new AbortController();
+
+    const fetchApprovalCount = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/approvals`, {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error("Failed to fetch pending approvals.");
+        }
+
+        const data: ApprovalResponse = await response.json();
+
+        const requests =
+          data.approvals ?? data.requests ?? data.data ?? [];
+
+        if (Array.isArray(requests)) {
+          setApprovalCount(requests.length);
+        }
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") {
+          return;
+        }
+
+        console.error("Unable to load approval count:", error);
+      }
+    };
+
+    void fetchApprovalCount();
+
+    return () => controller.abort();
+  }, [location.pathname, isManager]);
 
   return (
     <aside className="app-sidebar enterprise-navy-sidebar">
@@ -165,6 +223,29 @@ export default function Sidebar() {
                       }}
                     >
                       {reorderCount}
+                    </span>
+                  )}
+
+                  {item.path === "/approvals" && approvalCount > 0 && (
+                    <span
+                      className="sidebar-count-badge"
+                      aria-label={`${approvalCount} pending approvals`}
+                      style={{
+                        marginLeft: "auto",
+                        minWidth: "22px",
+                        height: "22px",
+                        padding: "0 6px",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: "999px",
+                        backgroundColor: "#dc2626",
+                        color: "#ffffff",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                      }}
+                    >
+                      {approvalCount}
                     </span>
                   )}
                 </NavLink>
