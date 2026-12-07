@@ -3,9 +3,7 @@ import { Router } from 'express';
 import customRbacTestRoutes from './customRbacTestRoutes';
 
 import {
-  registerUser,
   authenticateUser,
-  AuthServiceError,
 } from './authService';
 
 import {
@@ -28,7 +26,6 @@ import type {
 } from '../middleware/requireSession';
 
 import {
-  sendVerificationEmail,
   resendVerificationEmail,
   verifyEmailAddress,
 } from './emailVerificationService';
@@ -90,83 +87,10 @@ router.use((req, res, next) => {
   next();
 });
 
-// POST /api/custom-auth/register
-
-router.post(
-  '/register',
-  registrationLimiter,
-  (req, res, next) => {
-    // Public registration is disabled by default. Demo-only opt-in is restricted
-    // to local development; production accounts require an admin-managed path.
-    if (process.env.NODE_ENV !== 'production' &&
-        process.env.ALLOW_PUBLIC_REGISTRATION === 'true') {
-      next();
-      return;
-    }
-    res.status(403).json({
-      error: 'Public registration is disabled. Contact an administrator for access.',
-    });
-  },
-  async (req, res) => {
-    try {
-      const user = await registerUser(
-        req.body ?? {},
-      );
-
-      let emailSent = false;
-
-      try {
-        await sendVerificationEmail(
-          user.id,
-          user.email,
-        );
-
-        emailSent = true;
-      } catch (mailError) {
-        // The account was already committed to
-        // PostgreSQL. Don't pretend it wasn't.
-        //
-        // Keep the account pending verification
-        // and allow the user to resend later.
-        console.error(
-          'Registration verification email failed:',
-          mailError instanceof Error
-            ? mailError.message
-            : 'Unknown mail error',
-        );
-      }
-
-      res.status(202).json({
-        message: emailSent
-          ? 'Account created. Check your email for a verification link.'
-          : 'Account created, but the verification email could not be sent. Please try resending shortly.',
-        confirmationRequired: true,
-        emailDelivery: emailSent
-          ? 'sent'
-          : 'failed',
-      });
-    } catch (error) {
-      if (error instanceof AuthServiceError) {
-        res.status(error.statusCode).json({
-          error: error.message,
-          code: error.code,
-        });
-        return;
-      }
-
-      console.error(
-        'Custom registration failed:',
-        error,
-      );
-
-      res.status(503).json({
-        error:
-          'Registration service unavailable',
-      });
-    }
-  },
-);
-
+// F15: no opt-in or development bypass; invitations are the only onboarding path.
+router.post('/register', registrationLimiter, (_req, res) => {
+  res.status(403).json({ error: 'Public registration is disabled. Request a Manager invitation.' });
+});
 
 // POST /api/resend-verification
 router.post(

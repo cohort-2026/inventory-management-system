@@ -13,6 +13,8 @@ import {
   Wrench,
 } from "lucide-react";
 import { useAuth } from "../utils/AuthContext";
+import InvitationManagement from "../components/InvitationManagement";
+import { setAccountStatus } from "../services/invitationsApi";
 
 type SystemRole = "Manager" | "Inventory Staff" | "Viewer";
 
@@ -531,6 +533,22 @@ export default function Settings() {
     }
   }
 
+  async function changeAccountStatus(user: ManagedUser): Promise<void> {
+    if (!isManager || savingUserId !== null) return;
+    const next = user.status === "active" ? "inactive" : "active";
+    if (next === "inactive" && !window.confirm(`Deactivate ${user.email}? Their sessions will be revoked.`)) return;
+    setSavingUserId(user.id);
+    setSuccessMessage("");
+    setRowErrors(current => ({ ...current, [user.id]: "" }));
+    try {
+      const result = await setAccountStatus(user.id, next);
+      setUsers(current => current.map(item => item.id === user.id ? { ...item, status: result.user.status } : item));
+      setSuccessMessage(`${user.email} is now ${result.user.status}.`);
+    } catch (reason) {
+      setRowErrors(current => ({ ...current, [user.id]: reason instanceof Error ? reason.message : "Unable to change account status." }));
+    } finally { setSavingUserId(null); }
+  }
+
   return (
     <AppLayout>
       <div className="settings-workspace">
@@ -717,12 +735,7 @@ export default function Settings() {
                     ) : (
                       <>
                         <div
-                          style={{
-                            display: "grid",
-                            gridTemplateColumns:
-                              "repeat(auto-fit, minmax(220px, 1fr))",
-                            gap: "20px",
-                          }}
+                          className="f15-settings-threshold-grid"
                         >
                           <div>
                             <label
@@ -780,13 +793,7 @@ export default function Settings() {
                         </div>
 
                         <div
-                          style={{
-                            marginTop: "18px",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "12px",
-                            flexWrap: "wrap",
-                          }}
+                          className="f15-settings-actions"
                         >
                           <button
                             type="button"
@@ -1066,6 +1073,15 @@ export default function Settings() {
                                         {saving ? "Saving..." : "Save Role"}
                                       </button>
 
+                                      <button
+                                        type="button"
+                                        className={`btn btn-sm settings-action-gap ${user.status === "active" ? "btn-danger" : "btn-secondary"}`}
+                                        disabled={savingUserId !== null || (user.id === signedInUser?.id && user.status === "active")}
+                                        onClick={() => { void changeAccountStatus(user); }}
+                                      >
+                                        {saving ? "Saving…" : user.status === "active" ? "Deactivate" : "Reactivate"}
+                                      </button>
+
                                       {rowErrors[user.id] && (
                                         <p
                                           className="field-error settings-row-error"
@@ -1087,6 +1103,8 @@ export default function Settings() {
                 </Card>
               </div>
             </section>
+
+            <InvitationManagement roles={roles} locations={locations} />
 
             <section
               className="settings-section"

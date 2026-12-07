@@ -22,7 +22,7 @@ import InventoryCountDetail from "./pages/InventoryCountDetail";
 import InventoryCountReview from "./pages/InventoryCountReview";
 import StockMovementHistory from "./pages/StockMovementHistory";
 import Dashboard from "./pages/Dashboard";
-import Register from "./pages/Register";
+import AcceptInvitationPage from "./pages/AcceptInvitationPage";
 import CustomLoginPage from "./pages/CustomLoginPage";
 import VerifyEmailPage from "./pages/VerifyEmailPage";
 import ResendVerificationPage from "./pages/ResendVerificationPage";
@@ -86,7 +86,8 @@ function App() {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<CustomLoginPage />} />
-          <Route path="/register" element={<Register />} />
+          <Route path="/register" element={<Navigate to="/login" replace />} />
+          <Route path="/accept-invitation" element={<AcceptInvitationPage />} />
 
           <Route
             path="/dashboard"
