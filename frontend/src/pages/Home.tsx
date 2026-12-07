@@ -123,8 +123,8 @@ export default function Home() {
           <Link to="/login" className="landing-sign-in">
             Sign in
           </Link>
-          <Link to="/register" className="landing-button landing-button-small">
-            Get started
+          <Link to="/login" className="landing-button landing-button-small">
+            Sign in
           </Link>
         </div>
       </header>
@@ -163,8 +163,8 @@ export default function Home() {
           </p>
 
           <div className="landing-hero-actions">
-            <Link to="/register" className="landing-button">
-              Start managing stock <span aria-hidden="true">→</span>
+            <Link to="/login" className="landing-button">
+              Sign in to manage stock <span aria-hidden="true">→</span>
             </Link>
             <a href="#features" className="landing-text-link">
               Explore the features ↓
@@ -331,15 +331,15 @@ export default function Home() {
           <p className="landing-eyebrow">READY TO GET ORGANISED?</p>
           <h2>Bring your inventory into one place.</h2>
           <p className="landing-cta-description">
-            Sign in to continue or create an account to get started.
+            Sign in to continue. New accounts are created by Manager invitation only.
           </p>
         </div>
         <div className="landing-cta-actions">
-          <Link to="/register" className="landing-button landing-button-light">
-            Create account →
+          <Link to="/login" className="landing-button landing-button-light">
+            Sign in →
           </Link>
           <Link to="/login" className="landing-cta-login">
-            Already registered? Sign in
+            Invitation required to create an account
           </Link>
         </div>
       </section>

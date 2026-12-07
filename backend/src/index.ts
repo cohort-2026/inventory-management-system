@@ -1,4 +1,4 @@
-﻿import express from 'express';
+import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import helloRoute from './routes/hello';
@@ -11,6 +11,7 @@ import productsRoute from "./routes/products";
 import categoriesRouter from "./routes/categories";
 import locationsRoute from "./routes/locations";
 import adminUsersRoute from './routes/adminRoutes';
+import userStatusRouter from './routes/userStatus';
 import inventoryRoutes from "./routes/inventory";
 import inventoryCountsRouter from './routes/inventoryCounts';
 import stockMovementsRouter from './routes/stockMovements';
@@ -24,6 +25,7 @@ import purchaseOrdersRouter from './routes/purchaseOrders';
 import supplierProductsRouter from './routes/supplierProducts';
 import approvalsRouter from './routes/approvals';
 import settingsRouter from './routes/settings';
+import { adminInvitationRoutes, publicInvitationRoutes } from './routes/invitations';
 
 const app = express();
 
@@ -49,6 +51,8 @@ app.get('/health', (_req, res) => {
 // ROUTES THAT ARE FOR AUTHENTICATION & AUTHORIZATION
 // New authentication is isolated during development
 app.use('/api/custom-auth', customAuthRoutes);
+app.use('/api/admin/invitations', adminInvitationRoutes);
+app.use('/api/invitations', publicInvitationRoutes);
 
 app.get('/api/admin', requireAuth, requireRole('admin'), (req, res) => {
   res.json({ message: 'Admin-only data.' });
@@ -65,6 +69,7 @@ app.use('/api/categories', categoriesRouter);
 app.use('/api/locations', locationsRoute);
 
 // Admin related routes
+app.use('/api/admin/users', userStatusRouter);
 app.use('/api/admin/users', adminUsersRoute);
 
 app.use('/api/reorder', reorderRouter);

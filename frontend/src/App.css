@@ -5304,3 +5304,36 @@
   .landing-footer { align-items: flex-start; flex-direction: column; }
 }
 .landing-copyright { color: var(--color-text-faint); font-size: 11px; }
+
+
+/* F15-E: Shared Enterprise Blue invitations, account access and acceptance. */
+.f15-section { display: grid; gap: var(--space-4); }
+.f15-section .settings-section-heading { margin-bottom: 0; }
+.f15-invite-form { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(170px, 1fr) minmax(180px, 1.3fr) auto; gap: 12px; align-items: end; }
+.f15-invite-form .field { margin: 0; min-width: 0; }
+.f15-invite-form .btn { min-height: 38px; }
+.f15-list-card { overflow: hidden; }
+.f15-list-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.f15-list-tools .field-select { width: auto; min-width: 170px; }
+.f15-list-tools .field-hint { margin-left: auto; }
+.f15-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.f15-message { margin-top: 14px; border: 1px solid var(--color-border); padding: 12px 14px; border-radius: var(--radius-sm); line-height: 1.5; }
+.f15-message--error { color: var(--color-danger); background: var(--color-danger-bg); border-color: #edc5c5; }
+.f15-message--success { color: var(--color-success); background: var(--color-success-bg); border-color: #c6e6d1; }
+.f15-message .btn { margin-top: 12px; }
+.f15-status { display: inline-block; font-size: var(--text-xs); font-weight: 700; text-transform: capitalize; padding: 4px 9px; border-radius: 999px; background: #edf2f8; color: #50637e; }
+.f15-status--pending { color: #275d9b; background: var(--color-info-bg); }
+.f15-status--accepted { color: var(--color-success); background: var(--color-success-bg); }
+.f15-status--expired { color: var(--color-warning); background: var(--color-warning-bg); }
+.f15-status--revoked { color: var(--color-danger); background: var(--color-danger-bg); }
+.f15-accept-card { max-width: 530px; }
+.f15-accept-card > .page-title, .f15-accept-card > .page-subtitle { text-align: center; }
+.f15-accept-card .auth-brand { margin-bottom: var(--space-4); }
+.f15-invite-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 16px; margin: 20px 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); }
+.f15-invite-summary div { min-width: 0; }
+.f15-invite-summary dt { color: var(--color-text-muted); font-size: var(--text-xs); }
+.f15-invite-summary dd { margin: 3px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.f15-settings-threshold-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 20px; }
+.f15-settings-actions { margin-top: 18px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+@media (max-width: 1100px) { .f15-invite-form { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 650px) { .f15-invite-form { grid-template-columns: minmax(0, 1fr); } .f15-invite-summary { grid-template-columns: minmax(0, 1fr); } .f15-accept-card { padding: 20px 16px; } .f15-list-tools .field-hint { margin-left: 0; } }
