@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 
 import AppLayout from "../components/AppLayout";
+import { Link } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import Card from "../components/Card";
 import {
@@ -701,6 +702,8 @@ export default function Settings() {
                 </span>
               </div>
 
+              <div className="f16-settings-link"><div><strong>Product categories</strong><p>Manage category names and archive categories without deleting product references.</p></div><Link className="btn btn-secondary" to="/settings/categories">Manage categories</Link></div>
+
               <div className="settings-admin-note">
                 <ShieldCheck size={20} aria-hidden="true" />
                 <p>
@@ -839,6 +842,8 @@ export default function Settings() {
                   Live user controls
                 </span>
               </div>
+
+              <div className="f16-settings-link"><div><strong>Product categories</strong><p>Manage category names and archive categories without deleting product references.</p></div><Link className="btn btn-secondary" to="/settings/categories">Manage categories</Link></div>
 
               <div className="settings-admin-note">
                 <UsersRound size={20} aria-hidden="true" />
