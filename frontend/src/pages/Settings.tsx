@@ -331,7 +331,7 @@ export default function Settings() {
           headers: {
             "Content-Type": "application/json",
           },
-         body: JSON.stringify({
+          body: JSON.stringify({
             value_threshold: value,
             quantity_threshold: quantity,
           }),
@@ -536,18 +536,47 @@ export default function Settings() {
 
   async function changeAccountStatus(user: ManagedUser): Promise<void> {
     if (!isManager || savingUserId !== null) return;
+
     const next = user.status === "active" ? "inactive" : "active";
-    if (next === "inactive" && !window.confirm(`Deactivate ${user.email}? Their sessions will be revoked.`)) return;
+
+    if (
+      next === "inactive" &&
+      !window.confirm(
+        `Deactivate ${user.email}? Their sessions will be revoked.`,
+      )
+    ) {
+      return;
+    }
+
     setSavingUserId(user.id);
     setSuccessMessage("");
-    setRowErrors(current => ({ ...current, [user.id]: "" }));
+    setRowErrors((current) => ({ ...current, [user.id]: "" }));
+
     try {
       const result = await setAccountStatus(user.id, next);
-      setUsers(current => current.map(item => item.id === user.id ? { ...item, status: result.user.status } : item));
-      setSuccessMessage(`${user.email} is now ${result.user.status}.`);
+
+      setUsers((current) =>
+        current.map((item) =>
+          item.id === user.id
+            ? { ...item, status: result.user.status }
+            : item,
+        ),
+      );
+
+      setSuccessMessage(
+        `${user.email} is now ${result.user.status}.`,
+      );
     } catch (reason) {
-      setRowErrors(current => ({ ...current, [user.id]: reason instanceof Error ? reason.message : "Unable to change account status." }));
-    } finally { setSavingUserId(null); }
+      setRowErrors((current) => ({
+        ...current,
+        [user.id]:
+          reason instanceof Error
+            ? reason.message
+            : "Unable to change account status.",
+      }));
+    } finally {
+      setSavingUserId(null);
+    }
   }
 
   return (
@@ -702,7 +731,21 @@ export default function Settings() {
                 </span>
               </div>
 
-              <div className="f16-settings-link"><div><strong>Product categories</strong><p>Manage category names and archive categories without deleting product references.</p></div><Link className="btn btn-secondary" to="/settings/categories">Manage categories</Link></div>
+              <div className="f16-settings-link">
+                <div>
+                  <strong>Product categories</strong>
+                  <p>
+                    Manage category names and archive categories without
+                    deleting product references.
+                  </p>
+                </div>
+                <Link
+                  className="btn btn-secondary"
+                  to="/settings/categories"
+                >
+                  Manage categories
+                </Link>
+              </div>
 
               <div className="settings-admin-note">
                 <ShieldCheck size={20} aria-hidden="true" />
@@ -737,9 +780,7 @@ export default function Settings() {
                       </p>
                     ) : (
                       <>
-                        <div
-                          className="f15-settings-threshold-grid"
-                        >
+                        <div className="f15-settings-threshold-grid">
                           <div>
                             <label
                               className="field-label"
@@ -795,9 +836,7 @@ export default function Settings() {
                           </div>
                         </div>
 
-                        <div
-                          className="f15-settings-actions"
-                        >
+                        <div className="f15-settings-actions">
                           <button
                             type="button"
                             className="btn btn-primary"
@@ -843,7 +882,38 @@ export default function Settings() {
                 </span>
               </div>
 
-              <div className="f16-settings-link"><div><strong>Product categories</strong><p>Manage category names and archive categories without deleting product references.</p></div><Link className="btn btn-secondary" to="/settings/categories">Manage categories</Link></div>
+              <div className="f16-settings-link">
+                <div>
+                  <strong>Product categories</strong>
+                  <p>
+                    Manage category names and archive categories without
+                    deleting product references.
+                  </p>
+                </div>
+                <Link
+                  className="btn btn-secondary"
+                  to="/settings/categories"
+                >
+                  Manage categories
+                </Link>
+              </div>
+
+              {/* F17: CSV products and opening-balance imports. */}
+              <div className="f16-settings-link">
+                <div>
+                  <strong>CSV data import</strong>
+                  <p>
+                    Import products and opening stock balances using CSV
+                    templates.
+                  </p>
+                </div>
+                <Link
+                  className="btn btn-secondary"
+                  to="/settings/import"
+                >
+                  Import data
+                </Link>
+              </div>
 
               <div className="settings-admin-note">
                 <UsersRound size={20} aria-hidden="true" />
@@ -1080,11 +1150,25 @@ export default function Settings() {
 
                                       <button
                                         type="button"
-                                        className={`btn btn-sm settings-action-gap ${user.status === "active" ? "btn-danger" : "btn-secondary"}`}
-                                        disabled={savingUserId !== null || (user.id === signedInUser?.id && user.status === "active")}
-                                        onClick={() => { void changeAccountStatus(user); }}
+                                        className={`btn btn-sm settings-action-gap ${
+                                          user.status === "active"
+                                            ? "btn-danger"
+                                            : "btn-secondary"
+                                        }`}
+                                        disabled={
+                                          savingUserId !== null ||
+                                          (user.id === signedInUser?.id &&
+                                            user.status === "active")
+                                        }
+                                        onClick={() => {
+                                          void changeAccountStatus(user);
+                                        }}
                                       >
-                                        {saving ? "Saving…" : user.status === "active" ? "Deactivate" : "Reactivate"}
+                                        {saving
+                                          ? "Saving…"
+                                          : user.status === "active"
+                                            ? "Deactivate"
+                                            : "Reactivate"}
                                       </button>
 
                                       {rowErrors[user.id] && (
@@ -1109,7 +1193,10 @@ export default function Settings() {
               </div>
             </section>
 
-            <InvitationManagement roles={roles} locations={locations} />
+            <InvitationManagement
+              roles={roles}
+              locations={locations}
+            />
 
             <section
               className="settings-section"

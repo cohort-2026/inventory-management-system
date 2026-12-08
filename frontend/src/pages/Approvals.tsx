@@ -48,11 +48,14 @@ export default function Approvals() {
 
   const loadApprovals = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/approvals`, {
-        method: "GET",
-        credentials: "include",
-        cache: "no-store",
-      });
+      const response = await fetch(
+        `${API_BASE_URL}/approvals?status=PENDING`,
+        {
+          method: "GET",
+          credentials: "include",
+          cache: "no-store",
+        },
+      );
 
       const result = await response.json();
 
@@ -88,11 +91,14 @@ export default function Approvals() {
 
     const fetchApprovals = async () => {
       try {
-        const response = await fetch(`${API_BASE_URL}/approvals`, {
-          method: "GET",
-          credentials: "include",
-          cache: "no-store",
-        });
+        const response = await fetch(
+          `${API_BASE_URL}/approvals?status=PENDING`,
+          {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+          },
+        );
 
         const result = await response.json();
 
@@ -184,6 +190,8 @@ export default function Approvals() {
         delete updated[requestId];
         return updated;
       });
+
+      window.dispatchEvent(new Event("approvals-updated"));
 
       setSuccessMessage(
         decision === "approve"

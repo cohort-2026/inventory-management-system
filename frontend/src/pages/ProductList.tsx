@@ -70,6 +70,9 @@ export default function ProductList() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [exportLoading, setExportLoading] = useState(false);
+  const [exportError, setExportError] = useState('');
+
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeError, setBarcodeError] = useState('');
@@ -247,6 +250,72 @@ export default function ProductList() {
 
     return () => controller.abort();
   }, [page, search, status, refreshKey]);
+
+  async function handleExportProducts(): Promise<void> {
+    if (exportLoading) return;
+
+    setExportLoading(true);
+    setExportError('');
+
+    const params = new URLSearchParams();
+    const trimmedSearch = search.trim();
+
+    if (trimmedSearch) {
+      params.set('search', trimmedSearch);
+    }
+
+    if (status === 'active') {
+      params.set('status', 'active');
+    } else if (status === 'archived') {
+      params.set('status', 'archived');
+    } else {
+      params.set('includeArchived', 'true');
+    }
+
+    try {
+      const response = await fetch(
+        `${API_URL}/api/products/export.csv?${params.toString()}`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            Accept: 'text/csv',
+          },
+        },
+      );
+
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+
+        throw new Error(
+          body.error ||
+            `Product export failed (HTTP ${response.status}).`,
+        );
+      }
+
+      const blob = await response.blob();
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      link.href = downloadUrl;
+      link.download = 'products.csv';
+
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to export products.',
+      );
+    } finally {
+      setExportLoading(false);
+    }
+  }
 
   async function handleBarcodeLookup(
     scannedBarcode?: string,
@@ -475,16 +544,33 @@ export default function ProductList() {
         <PageHeader
           title="Products"
           actions={
-            canCreateProduct ? (
-              <Link
-                to="/products/new"
-                className="btn btn-primary"
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void handleExportProducts()}
+                disabled={exportLoading}
               >
-                + Create Product
-              </Link>
-            ) : undefined
+                {exportLoading ? 'Exporting...' : 'Export CSV'}
+              </button>
+
+              {canCreateProduct && (
+                <Link
+                  to="/products/new"
+                  className="btn btn-primary"
+                >
+                  + Create Product
+                </Link>
+              )}
+            </>
           }
         />
+
+        {exportError && (
+          <p className="field-error" role="alert">
+            {exportError}
+          </p>
+        )}
 
         <section
           aria-label="Barcode lookup"
