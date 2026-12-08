@@ -26,6 +26,7 @@ import supplierProductsRouter from './routes/supplierProducts';
 import approvalsRouter from './routes/approvals';
 import settingsRouter from './routes/settings';
 import { adminInvitationRoutes, publicInvitationRoutes } from './routes/invitations';
+import importsRouter from './routes/imports';
 
 const app = express();
 
@@ -99,6 +100,8 @@ app.use('/api/approvals', approvalsRouter);
 
 // F14 Manager approval threshold settings
 app.use('/api/settings', settingsRouter);
+
+app.use('/api/imports', importsRouter);
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
