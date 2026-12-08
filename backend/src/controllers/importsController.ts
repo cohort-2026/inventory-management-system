@@ -378,7 +378,6 @@ export async function createImport(
     return;
   }
 
-  // Apply optional frontend column mapping.
   const requiredHeaders = getRequiredHeaders(import_type);
   const rawMapping = req.body.column_mapping;
 
@@ -745,14 +744,19 @@ export async function commitImport(
               `UPDATE public.products
                SET category_id = $1,
                    name = $2,
-                   description = $4,
-                   unit_of_measure = $5,
-                   reorder_level = $6::numeric,
-                   status = $7,
+                   description = $3,
+                   unit_of_measure = $4,
+                   reorder_level = $5::numeric,
+                   status = $6,
                    updated_at = NOW()
-               WHERE product_id = $8`,
+               WHERE product_id = $7`,
               [
-                ...productValues,
+                categoryId,
+                (values.name ?? '').trim(),
+                values.description?.trim() || null,
+                (values.unit_of_measure ?? '').trim(),
+                values.reorder_level?.trim() || '0',
+                (values.status || 'active').trim().toLowerCase(),
                 existingProduct.rows[0].product_id,
               ],
             );
