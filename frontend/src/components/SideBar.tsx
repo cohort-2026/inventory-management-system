@@ -28,10 +28,14 @@ type ReorderResponse = {
   reorder_items?: unknown[];
 };
 
+type ApprovalItem = {
+  status?: string;
+};
+
 type ApprovalResponse = {
-  approvals?: unknown[];
-  requests?: unknown[];
-  data?: unknown[];
+  approvals?: ApprovalItem[];
+  requests?: ApprovalItem[];
+  data?: ApprovalItem[];
 };
 
 const NAV_ITEMS = [
@@ -136,12 +140,15 @@ export default function Sidebar() {
 
     const fetchApprovalCount = async () => {
       try {
-        const response = await fetch(`${API_BASE_URL}/approvals`, {
-          method: "GET",
-          credentials: "include",
-          cache: "no-store",
-          signal: controller.signal,
-        });
+        const response = await fetch(
+          `${API_BASE_URL}/approvals?status=PENDING`,
+          {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
 
         if (!response.ok) {
           throw new Error("Failed to fetch pending approvals.");
@@ -152,9 +159,11 @@ export default function Sidebar() {
         const requests =
           data.approvals ?? data.requests ?? data.data ?? [];
 
-        if (Array.isArray(requests)) {
-          setApprovalCount(requests.length);
-        }
+        const pendingCount = requests.filter(
+          (request) => request.status === "PENDING",
+        ).length;
+
+        setApprovalCount(pendingCount);
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
           return;
@@ -164,9 +173,25 @@ export default function Sidebar() {
       }
     };
 
+    const handleApprovalsUpdated = () => {
+      void fetchApprovalCount();
+    };
+
     void fetchApprovalCount();
 
-    return () => controller.abort();
+    window.addEventListener(
+      "approvals-updated",
+      handleApprovalsUpdated,
+    );
+
+    return () => {
+      controller.abort();
+
+      window.removeEventListener(
+        "approvals-updated",
+        handleApprovalsUpdated,
+      );
+    };
   }, [location.pathname, isManager]);
 
   return (

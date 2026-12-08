@@ -1,3 +1,4 @@
+
 import { Router } from 'express';
 
 import { dbPool } from '../db/pool';
@@ -53,12 +54,12 @@ type DatabaseError = Error & {
 };
 
 function isObject(
-  value: unknown,
-): value is Record<string, unknown> {
+  body: unknown,
+): body is Record<string, unknown> {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value)
+    typeof body === 'object' &&
+    body !== null &&
+    !Array.isArray(body)
   );
 }
 
@@ -339,8 +340,13 @@ router.post(
         return;
       }
 
-      if (dbError.code === '23514' && dbError.constraint === 'f16_product_category_active') {
-        res.status(409).json({ error: 'Archived categories cannot be assigned to products.' });
+      if (
+        dbError.code === '23514' &&
+        dbError.constraint === 'f16_product_category_active'
+      ) {
+        res.status(409).json({
+          error: 'Archived categories cannot be assigned to products.',
+        });
         return;
       }
 
@@ -667,8 +673,13 @@ router.patch(
         return;
       }
 
-      if (dbError.code === '23514' && dbError.constraint === 'f16_product_category_active') {
-        res.status(409).json({ error: 'Archived categories cannot be assigned to products.' });
+      if (
+        dbError.code === '23514' &&
+        dbError.constraint === 'f16_product_category_active'
+      ) {
+        res.status(409).json({
+          error: 'Archived categories cannot be assigned to products.',
+        });
         return;
       }
 
@@ -907,6 +918,217 @@ router.get(
 
       res.status(500).json({
         error: 'Unable to look up product by barcode.',
+      });
+    }
+  },
+);
+
+// GET /api/products/export.csv
+// Exports all products matching the product-list filters.
+router.get(
+  '/export.csv',
+  requireSession,
+  customRequireRole('Manager', 'Inventory Staff', 'Viewer'),
+  async (req, res): Promise<void> => {
+    const allowedQueryFields = new Set([
+      'search',
+      'category_id',
+      'status',
+      'includeArchived',
+      'page',
+      'pageSize',
+    ]);
+
+    for (const [key, value] of Object.entries(req.query)) {
+      if (!allowedQueryFields.has(key)) {
+        res.status(400).json({
+          error: `Unknown query parameter: ${key}.`,
+        });
+        return;
+      }
+
+      if (typeof value !== 'string') {
+        res.status(400).json({
+          error: `${key} must have a single string value.`,
+        });
+        return;
+      }
+    }
+
+    const query = req.query as Record<string, string>;
+
+    const search = (query.search ?? '').trim();
+    const categoryId = (query.category_id ?? '').trim();
+    const status = query.status;
+    const includeArchived = query.includeArchived ?? 'false';
+
+    if (search.length > 200) {
+      res.status(400).json({
+        error: 'search must not exceed 200 characters.',
+      });
+      return;
+    }
+
+    if (categoryId && !UUID_PATTERN.test(categoryId)) {
+      res.status(400).json({
+        error: 'category_id must be a valid UUID.',
+      });
+      return;
+    }
+
+    if (
+      status !== undefined &&
+      status !== 'active' &&
+      status !== 'archived'
+    ) {
+      res.status(400).json({
+        error: 'status must be active or archived.',
+      });
+      return;
+    }
+
+    if (
+      includeArchived !== 'true' &&
+      includeArchived !== 'false'
+    ) {
+      res.status(400).json({
+        error: 'includeArchived must be true or false.',
+      });
+      return;
+    }
+
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (search) {
+      values.push(search);
+      const parameter = `$${values.length}`;
+
+      conditions.push(`
+        (
+          STRPOS(LOWER(p.name), LOWER(${parameter})) > 0
+          OR STRPOS(LOWER(p.sku), LOWER(${parameter})) > 0
+          OR STRPOS(
+            LOWER(COALESCE(p.barcode, '')),
+            LOWER(${parameter})
+          ) > 0
+        )
+      `);
+    }
+
+    if (categoryId) {
+      values.push(categoryId);
+      conditions.push(`p.category_id = $${values.length}`);
+    }
+
+    if (status !== undefined) {
+      values.push(status);
+      conditions.push(`p.status = $${values.length}`);
+    } else if (includeArchived !== 'true') {
+      conditions.push("p.status = 'active'");
+    }
+
+    const whereClause = conditions.length
+      ? `WHERE ${conditions.join(' AND ')}`
+      : '';
+
+    function csvCell(value: unknown): string {
+      const text = value == null ? '' : String(value);
+
+      const safe = /^[\s\u0000-\u001f]*[=+@-]/.test(text)
+        ? `'${text}`
+        : text;
+
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+
+    try {
+      const result = await dbPool.query<{
+        name: string;
+        sku: string;
+        barcode: string | null;
+        category_name: string;
+        description: string | null;
+        unit_of_measure: string;
+        reorder_level: string;
+        status: string;
+        created_at: Date;
+      }>(
+        `
+          SELECT
+            p.name,
+            p.sku,
+            p.barcode,
+            COALESCE(c.name, 'Uncategorised') AS category_name,
+            p.description,
+            p.unit_of_measure,
+            p.reorder_level::text AS reorder_level,
+            p.status,
+            p.created_at
+          FROM public.products p
+          LEFT JOIN public.categories c
+            ON c.category_id = p.category_id
+          ${whereClause}
+          ORDER BY p.created_at DESC, p.product_id DESC
+          LIMIT 10001
+        `,
+        values,
+      );
+
+      if (result.rows.length > 10000) {
+        res.status(409).json({
+          error:
+            'More than 10,000 products match. Narrow the filters before exporting.',
+        });
+        return;
+      }
+
+      const headers = [
+        'Product',
+        'SKU',
+        'Barcode',
+        'Category',
+        'Description',
+        'Unit of measure',
+        'Reorder level',
+        'Status',
+        'Created at',
+      ];
+
+      const lines = [
+        headers.map(csvCell).join(','),
+        ...result.rows.map((row) =>
+          [
+            row.name,
+            row.sku,
+            row.barcode,
+            row.category_name,
+            row.description,
+            row.unit_of_measure,
+            row.reorder_level,
+            row.status,
+            row.created_at?.toISOString() ?? '',
+          ]
+            .map(csvCell)
+            .join(','),
+        ),
+      ];
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="products.csv"',
+      );
+      res.setHeader('Cache-Control', 'no-store');
+
+      res.status(200).send(
+        '\uFEFF' + lines.join('\r\n') + '\r\n',
+      );
+    } catch (error) {
+      console.error('Products CSV export failed:', error);
+
+      res.status(500).json({
+        error: 'Unable to export products.',
       });
     }
   },

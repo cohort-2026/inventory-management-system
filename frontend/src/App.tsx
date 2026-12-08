@@ -40,6 +40,7 @@ import ShelfLabels from "./pages/ShelfLabels";
 import PurchaseOrders from "./pages/PurchaseOrders";
 import PurchaseOrderDetail from "./pages/PurchaseOrderDetail";
 import Approvals from "./pages/Approvals";
+import ImportData from "./pages/ImportData";
 
 function LegacyInventoryRedirect() {
   const location = useLocation();
@@ -362,6 +363,15 @@ function App() {
             element={
               <ProtectedRoute>
                 <PurchaseOrderDetail />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+           path="/settings/import"
+           element={
+              <ProtectedRoute allowedRoles={["Manager"]}>
+                <ImportData />
               </ProtectedRoute>
             }
           />
