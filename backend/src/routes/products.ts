@@ -273,7 +273,7 @@ router.post(
         `
           SELECT 1
           FROM public.categories
-          WHERE category_id = $1
+          WHERE category_id = $1 AND status = 'active'
           LIMIT 1
         `,
         [product.category_id],
@@ -281,7 +281,7 @@ router.post(
 
       if (category.rowCount !== 1) {
         res.status(400).json({
-          error: 'The specified category does not exist.',
+          error: 'The specified category does not exist or is archived.',
         });
         return;
       }
@@ -339,9 +339,14 @@ router.post(
         return;
       }
 
+      if (dbError.code === '23514' && dbError.constraint === 'f16_product_category_active') {
+        res.status(409).json({ error: 'Archived categories cannot be assigned to products.' });
+        return;
+      }
+
       if (dbError.code === '23503') {
         res.status(400).json({
-          error: 'The specified category does not exist.',
+          error: 'The specified category does not exist or is archived.',
         });
         return;
       }
@@ -555,7 +560,7 @@ router.patch(
           `
             SELECT 1
             FROM public.categories
-            WHERE category_id = $1
+            WHERE category_id = $1 AND status = 'active'
             LIMIT 1
           `,
           [changes.category_id],
@@ -563,7 +568,7 @@ router.patch(
 
         if (category.rowCount !== 1) {
           res.status(400).json({
-            error: 'The specified category does not exist.',
+            error: 'The specified category does not exist or is archived.',
           });
           return;
         }
@@ -662,9 +667,14 @@ router.patch(
         return;
       }
 
+      if (dbError.code === '23514' && dbError.constraint === 'f16_product_category_active') {
+        res.status(409).json({ error: 'Archived categories cannot be assigned to products.' });
+        return;
+      }
+
       if (dbError.code === '23503') {
         res.status(400).json({
-          error: 'The specified category does not exist.',
+          error: 'The specified category does not exist or is archived.',
         });
         return;
       }

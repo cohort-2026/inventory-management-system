@@ -29,6 +29,7 @@ import ResendVerificationPage from "./pages/ResendVerificationPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
 import Locations from "./pages/Locations";
+import CategoriesAdmin from "./pages/CategoriesAdmin";
 import Settings from "./pages/Settings";
 import Suppliers from "./pages/Suppliers";
 import Receiving from "./pages/Receiving";
@@ -289,11 +290,11 @@ function App() {
             }
           />
 
-          {/* Locations: Managers and Inventory Staff only. */}
+          {/* Locations: all roles can view; only Managers mutate. */}
           <Route
             path="/locations"
             element={
-              <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
+              <ProtectedRoute>
                 <Locations />
               </ProtectedRoute>
             }
@@ -315,6 +316,15 @@ function App() {
             element={
               <ProtectedRoute allowedRoles={["Manager", "Inventory Staff"]}>
                 <Reorder />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/settings/categories"
+            element={
+              <ProtectedRoute allowedRoles={["Manager"]}>
+                <CategoriesAdmin />
               </ProtectedRoute>
             }
           />

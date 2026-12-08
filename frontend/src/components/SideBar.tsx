@@ -58,7 +58,6 @@ const NAV_ITEMS = [
 const VIEWER_RESTRICTED_PATHS = new Set([
   "/reorder",
   "/counts",
-  "/locations",
   "/movements",
   "/suppliers",
   "/incoming-transfers",
