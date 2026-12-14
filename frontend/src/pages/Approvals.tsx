@@ -46,6 +46,7 @@ export default function Approvals() {
   const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState("");
 
+  // Used by the manual Refresh button.
   const loadApprovals = useCallback(async () => {
     try {
       const response = await fetch(
@@ -61,7 +62,9 @@ export default function Approvals() {
 
       if (!response.ok) {
         throw new Error(
-          result.error || result.message || "Unable to load approval requests.",
+          result.error ||
+            result.message ||
+            "Unable to load approval requests.",
         );
       }
 
@@ -86,10 +89,11 @@ export default function Approvals() {
     }
   }, []);
 
+  // Initial loading is handled separately from the manual refresh function.
   useEffect(() => {
-    let cancelled = false;
+    let isActive = true;
 
-    const fetchApprovals = async () => {
+    async function fetchInitialApprovals() {
       try {
         const response = await fetch(
           `${API_BASE_URL}/approvals?status=PENDING`,
@@ -104,23 +108,28 @@ export default function Approvals() {
 
         if (!response.ok) {
           throw new Error(
-            result.error || result.message || "Unable to load approval requests.",
+            result.error ||
+              result.message ||
+              "Unable to load approval requests.",
           );
         }
 
         const data = result as ApprovalResponse;
         const requests = data.approvals ?? [];
 
-        if (!cancelled) {
+        if (isActive) {
           setApprovals(
             Array.isArray(requests)
-              ? requests.filter((request) => request.status === "PENDING")
+              ? requests.filter(
+                  (request) => request.status === "PENDING",
+                )
               : [],
           );
+
           setError("");
         }
       } catch (err) {
-        if (!cancelled) {
+        if (isActive) {
           setError(
             err instanceof Error
               ? err.message
@@ -128,18 +137,25 @@ export default function Approvals() {
           );
         }
       } finally {
-        if (!cancelled) {
+        if (isActive) {
           setLoading(false);
         }
       }
-    };
+    }
 
-    void fetchApprovals();
+    void fetchInitialApprovals();
 
     return () => {
-      cancelled = true;
+      isActive = false;
     };
   }, []);
+
+  function handleRefresh() {
+    setLoading(true);
+    setError("");
+    setSuccessMessage("");
+    void loadApprovals();
+  }
 
   async function handleDecision(
     requestId: string,
@@ -165,9 +181,7 @@ export default function Approvals() {
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            comment,
-          }),
+          body: JSON.stringify({ comment }),
         },
       );
 
@@ -182,7 +196,9 @@ export default function Approvals() {
       }
 
       setApprovals((current) =>
-        current.filter((request) => request.request_id !== requestId),
+        current.filter(
+          (request) => request.request_id !== requestId,
+        ),
       );
 
       setComments((current) => {
@@ -209,7 +225,9 @@ export default function Approvals() {
     }
   }
 
-  function formatCurrency(value: string | number | null | undefined) {
+  function formatCurrency(
+    value: string | number | null | undefined,
+  ) {
     if (value === null || value === undefined || value === "") {
       return "Unavailable";
     }
@@ -237,7 +255,9 @@ export default function Approvals() {
   }
 
   function formatDirection(direction?: string | null) {
-    if (!direction) return "Not applicable";
+    if (!direction) {
+      return "Not applicable";
+    }
 
     return direction.replaceAll("_", " ").toLowerCase();
   }
@@ -246,9 +266,15 @@ export default function Approvals() {
     return (
       <AppLayout>
         <PageHeader title="Manager Approvals" />
-        <div className="card">
-          <p>You do not have permission to access Manager approvals.</p>
-        </div>
+
+        <main className="approvals-page">
+          <div
+            className="approvals-alert approvals-alert--error"
+            role="alert"
+          >
+            You do not have permission to access Manager approvals.
+          </div>
+        </main>
       </AppLayout>
     );
   }
@@ -257,274 +283,308 @@ export default function Approvals() {
     <AppLayout>
       <PageHeader title="Manager Approvals" />
 
-      <div className="card">
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: "12px",
-            flexWrap: "wrap",
-            marginBottom: "20px",
-          }}
-        >
-          <div>
-            <h2 style={{ margin: 0 }}>Pending movement requests</h2>
-            <p style={{ color: "#64748b", marginBottom: 0 }}>
-              Review large write-offs and stock adjustments before they are
-              posted.
-            </p>
+      <main className="approvals-page">
+        <section className="approvals-panel">
+          <header className="approvals-header">
+            <div className="approvals-header__content">
+              <span className="approvals-eyebrow">
+                MANAGEMENT WORKSPACE
+              </span>
+
+              <h2>Pending movement requests</h2>
+
+              <p>
+                Review large write-offs and stock adjustments before they
+                are posted.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-secondary approvals-refresh-button"
+              onClick={handleRefresh}
+              disabled={loading}
+            >
+              <span
+                className={
+                  loading
+                    ? "approvals-refresh-icon is-spinning"
+                    : "approvals-refresh-icon"
+                }
+              >
+                ↻
+              </span>
+
+              {loading ? "Refreshing..." : "Refresh requests"}
+            </button>
+          </header>
+
+          <div className="approvals-summary">
+            <div className="approvals-summary__icon">!</div>
+
+            <div>
+              <strong>
+                {approvals.length} pending request
+                {approvals.length === 1 ? "" : "s"}
+              </strong>
+
+              <span>Awaiting your review and decision</span>
+            </div>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => {
-              setLoading(true);
-              void loadApprovals();
-            }}
-            disabled={loading}
-          >
-            Refresh
-          </button>
-        </div>
+          {error && (
+            <div
+              className="approvals-alert approvals-alert--error"
+              role="alert"
+            >
+              <strong>Something went wrong</strong>
+              <span>{error}</span>
+            </div>
+          )}
 
-        {error && (
-          <div
-            role="alert"
-            style={{
-              padding: "12px",
-              marginBottom: "16px",
-              borderRadius: "6px",
-              backgroundColor: "#fee2e2",
-              color: "#991b1b",
-            }}
-          >
-            {error}
-          </div>
-        )}
+          {successMessage && (
+            <div
+              className="approvals-alert approvals-alert--success"
+              role="status"
+            >
+              <strong>Decision recorded</strong>
+              <span>{successMessage}</span>
+            </div>
+          )}
 
-        {successMessage && (
-          <div
-            role="status"
-            style={{
-              padding: "12px",
-              marginBottom: "16px",
-              borderRadius: "6px",
-              backgroundColor: "#dcfce7",
-              color: "#166534",
-            }}
-          >
-            {successMessage}
-          </div>
-        )}
+          {loading ? (
+            <div className="approvals-state">
+              <div className="approvals-loader" />
+              <h3>Loading approval requests</h3>
+              <p>
+                Please wait while we retrieve pending requests.
+              </p>
+            </div>
+          ) : approvals.length === 0 ? (
+            <div className="approvals-state approvals-state--empty">
+              <div className="approvals-empty-icon">✓</div>
 
-        {loading ? (
-          <p>Loading approval requests...</p>
-        ) : approvals.length === 0 ? (
-          <div style={{ padding: "24px 0", textAlign: "center" }}>
-            <h3>No pending approvals</h3>
-            <p style={{ color: "#64748b" }}>
-              There are currently no movement requests waiting for review.
-            </p>
-          </div>
-        ) : (
-          <div style={{ display: "grid", gap: "20px" }}>
-            {approvals.map((request) => {
-              const isBusy = busyRequestId === request.request_id;
+              <h3>All caught up!</h3>
 
-              return (
-                <section
-                  key={request.request_id}
-                  style={{
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "8px",
-                    padding: "18px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
-                      gap: "10px",
-                      marginBottom: "14px",
-                    }}
+              <p>
+                There are currently no movement requests waiting for
+                review.
+              </p>
+
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleRefresh}
+              >
+                Check again
+              </button>
+            </div>
+          ) : (
+            <div className="approvals-list">
+              {approvals.map((request) => {
+                const isBusy =
+                  busyRequestId === request.request_id;
+
+                const comment =
+                  comments[request.request_id] ?? "";
+
+                return (
+                  <article
+                    className="approvals-request"
+                    key={request.request_id}
                   >
-                    <h3 style={{ margin: 0 }}>
-                      {request.movement_type.replace("_", " ")}
-                    </h3>
+                    <div className="approvals-request__header">
+                      <div className="approvals-request__title">
+                        <span className="approvals-request__type">
+                          {request.movement_type === "WRITE_OFF"
+                            ? "Write-off request"
+                            : "Stock adjustment"}
+                        </span>
 
-                    <span
-                      style={{
-                        backgroundColor: "#fef3c7",
-                        color: "#92400e",
-                        borderRadius: "999px",
-                        padding: "5px 10px",
-                        fontSize: "12px",
-                        fontWeight: 700,
-                      }}
-                    >
-                      PENDING
-                    </span>
-                  </div>
+                        <h3>
+                          {request.product_name || request.product_id}
+                        </h3>
 
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
-                      gap: "14px",
-                      marginBottom: "16px",
-                    }}
-                  >
-                    <div>
-                      <strong>Product</strong>
-                      <p>
-                        {request.product_name || request.product_id}
-                        {request.product_sku
-                          ? ` (${request.product_sku})`
-                          : ""}
-                      </p>
+                        {request.product_sku && (
+                          <span className="approvals-product-sku">
+                            SKU: {request.product_sku}
+                          </span>
+                        )}
+                      </div>
+
+                      <span className="approvals-status">
+                        <span className="approvals-status__dot" />
+                        Pending
+                      </span>
                     </div>
 
-                    <div>
-                      <strong>Location</strong>
-                      <p>{request.location_name || request.location_id}</p>
+                    <div className="approvals-details">
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Location
+                        </span>
+                        <strong>
+                          {request.location_name || request.location_id}
+                        </strong>
+                      </div>
+
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Quantity
+                        </span>
+                        <strong>{request.quantity}</strong>
+                      </div>
+
+                      {request.movement_type === "ADJUSTMENT" && (
+                        <div className="approvals-detail">
+                          <span className="approvals-detail__label">
+                            Adjustment direction
+                          </span>
+                          <strong>
+                            {formatDirection(request.direction)}
+                          </strong>
+                        </div>
+                      )}
+
+                      <div className="approvals-detail approvals-detail--highlight">
+                        <span className="approvals-detail__label">
+                          Estimated value
+                        </span>
+                        <strong>
+                          {request.cost_estimate_unavailable
+                            ? "Cost estimate unavailable"
+                            : formatCurrency(request.estimated_value)}
+                        </strong>
+                      </div>
+
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Estimated unit cost
+                        </span>
+                        <strong>
+                          {formatCurrency(request.estimated_unit_cost)}
+                        </strong>
+                      </div>
+
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Requested by
+                        </span>
+                        <strong>
+                          {request.requester_name ||
+                            request.requested_by}
+                        </strong>
+                      </div>
+
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Reason
+                        </span>
+                        <strong>
+                          {request.reason_label || "Not provided"}
+                        </strong>
+                      </div>
+
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Reference
+                        </span>
+                        <strong>{request.reference_no || "—"}</strong>
+                      </div>
+
+                      <div className="approvals-detail">
+                        <span className="approvals-detail__label">
+                          Submitted
+                        </span>
+                        <strong>{formatDate(request.created_at)}</strong>
+                      </div>
                     </div>
 
-                    <div>
-                      <strong>Quantity</strong>
-                      <p>{request.quantity}</p>
-                    </div>
-
-                    {request.movement_type === "ADJUSTMENT" && (
-                      <div>
-                        <strong>Adjustment direction</strong>
-                        <p>{formatDirection(request.direction)}</p>
+                    {request.notes && (
+                      <div className="approvals-notes">
+                        <span className="approvals-detail__label">
+                          Requester notes
+                        </span>
+                        <p>{request.notes}</p>
                       </div>
                     )}
 
-                    <div>
-                      <strong>Estimated value</strong>
-                      <p>
-                        {request.cost_estimate_unavailable
-                          ? "Cost estimate unavailable"
-                          : formatCurrency(request.estimated_value)}
-                      </p>
-                    </div>
+                    <div className="approvals-review">
+                      <div className="approvals-review__heading">
+                        <div>
+                          <h4>Review this request</h4>
+                          <p>
+                            Add a comment explaining your approval or
+                            rejection.
+                          </p>
+                        </div>
 
-                    <div>
-                      <strong>Estimated unit cost</strong>
-                      <p>{formatCurrency(request.estimated_unit_cost)}</p>
-                    </div>
+                        <span className="approvals-required">
+                          Required
+                        </span>
+                      </div>
 
-                    <div>
-                      <strong>Requested by</strong>
-                      <p>
-                        {request.requester_name || request.requested_by}
-                      </p>
-                    </div>
-
-                    <div>
-                      <strong>Reason</strong>
-                      <p>{request.reason_label || "Not provided"}</p>
-                    </div>
-
-                    <div>
-                      <strong>Reference</strong>
-                      <p>{request.reference_no || "—"}</p>
-                    </div>
-
-                    <div>
-                      <strong>Submitted</strong>
-                      <p>{formatDate(request.created_at)}</p>
-                    </div>
-                  </div>
-
-                  {request.notes && (
-                    <div style={{ marginBottom: "16px" }}>
-                      <strong>Requester notes</strong>
-                      <p>{request.notes}</p>
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      borderTop: "1px solid #e2e8f0",
-                      paddingTop: "16px",
-                    }}
-                  >
-                    <label
-                      htmlFor={`review-${request.request_id}`}
-                      style={{
-                        display: "block",
-                        fontWeight: 600,
-                        marginBottom: "8px",
-                      }}
-                    >
-                      Review comment (required)
-                    </label>
-
-                    <textarea
-                      id={`review-${request.request_id}`}
-                      className="field-input"
-                      rows={3}
-                      value={comments[request.request_id] ?? ""}
-                      onChange={(event) =>
-                        setComments((current) => ({
-                          ...current,
-                          [request.request_id]: event.target.value,
-                        }))
-                      }
-                      placeholder="Enter the reason for your decision..."
-                      disabled={isBusy}
-                      style={{ width: "100%", resize: "vertical" }}
-                    />
-
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: "10px",
-                        flexWrap: "wrap",
-                        marginTop: "12px",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={
-                          isBusy ||
-                          !(comments[request.request_id] ?? "").trim()
-                        }
-                        onClick={() =>
-                          void handleDecision(request.request_id, "approve")
-                        }
+                      <label
+                        className="approvals-review__label"
+                        htmlFor={`review-${request.request_id}`}
                       >
-                        {isBusy ? "Processing..." : "Approve and Post"}
-                      </button>
+                        Review comment
+                      </label>
 
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        disabled={
-                          isBusy ||
-                          !(comments[request.request_id] ?? "").trim()
+                      <textarea
+                        id={`review-${request.request_id}`}
+                        className="field-input approvals-comment"
+                        rows={3}
+                        value={comment}
+                        onChange={(event) =>
+                          setComments((current) => ({
+                            ...current,
+                            [request.request_id]: event.target.value,
+                          }))
                         }
-                        onClick={() =>
-                          void handleDecision(request.request_id, "reject")
-                        }
-                      >
-                        Reject
-                      </button>
+                        placeholder="Enter the reason for your decision..."
+                        disabled={isBusy}
+                      />
+
+                      <div className="approvals-actions">
+                        <button
+                          type="button"
+                          className="btn approvals-approve-button"
+                          disabled={isBusy || !comment.trim()}
+                          onClick={() =>
+                            void handleDecision(
+                              request.request_id,
+                              "approve",
+                            )
+                          }
+                        >
+                          {isBusy
+                            ? "Processing..."
+                            : "Approve and Post"}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn approvals-reject-button"
+                          disabled={isBusy || !comment.trim()}
+                          onClick={() =>
+                            void handleDecision(
+                              request.request_id,
+                              "reject",
+                            )
+                          }
+                        >
+                          Reject request
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </main>
     </AppLayout>
   );
 }
